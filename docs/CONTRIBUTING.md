@@ -33,6 +33,7 @@ docs/
   development/
     current.md              → 当前工作版本
     vX.Y.Z/
+      architecture.md       分层架构 / 引擎设计 / 数据模型 / API（论文「系统设计与实现」章节素材源）
       task-breakdown.md
       testing-strategy.md
       release-checklist.md
@@ -40,7 +41,7 @@ docs/
 ```
 
 - **product 每个大版本 3 文件**：概述 / 功能需求 / 验收标准；补丁（v0.1.x）的产品内容并入所属大版本目录，不单独建 product 目录。
-- **development 每版 3 文件**：任务拆解 / 测试策略 / 发布检查清单（每个版本含补丁各建一目录）。
+- **development 每版 4 文件**：架构设计 / 任务拆解 / 测试策略 / 发布检查清单（每个版本含补丁各建一目录）。architecture.md 是毕设论文「系统设计与实现」章节的素材源，与代码实现同步更新。
 - 历史版本目录**保留不删**；新版本照此同构补齐。
 - `current.md` ×2 + `README.md` 当前版本号保持一致。
 

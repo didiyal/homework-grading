@@ -4,6 +4,5 @@
 
 | id | 任务 | owner | 状态 | 产出落点 | 备注 |
 |---|---|---|---|---|---|
-| P-001 | v0.1.0 product 三件套（概述/FR/AC） | ZCode | 进行中 | docs/product/v0.1.0/ | 完成后交用户审阅 |
-| P-002 | v0.1.0 development 三件套 | ZCode | 待命 | docs/development/v0.1.0/ | 等 P-001 确认后启动 |
-| P-003 | 服务器 MySQL 盘点清理 | 待派 | 待命 | memory/pitfalls.md 记坑 | 接入存储前独立做 |
+| P-002 | v0.1.0 development 四份文档 | ZCode | 待用户审阅 | docs/development/v0.1.0/ | architecture 为论文素材源，审后进 Step 0 |
+| P-003 | 服务器 MySQL 盘点清理 | 待派 | 待命 | memory/pitfalls.md 记坑 | Step 0 前独立做 |
