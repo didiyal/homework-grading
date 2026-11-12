@@ -15,3 +15,4 @@
 （暂无）
 - **2026-11-12 / 用户评审 v0.1.0 FR / zip 内文件名不严格遵循「学号-姓名@时间戳#原名」**：实例（如 202210120520-闵宇凡-软件工程实验三.zip）证明学生常缺 @、改文件名；解析必须尽力模式+名单外兜底+可配置正则（skill 默认正则已兼容）。影响：FR-02 已按此修订（D-16），后续解析器实现不得假设文件名严格规范。
 - **2026-11-12 / paper-search-pro skill 首跑验证 / 中文 Windows GBK 输出坑再现**：agent_search 的 json.dump 到 stdout 被 GBK 重定向截断（UnicodeEncodeError），且 PYTHONIOENCODING=utf-8 对此无效——必须 `python -X utf8`；另外 OpenAlex 匿名共享池 429 限流会随机打断（curl 直连 200 但 pyalex 连发即 429），稳定使用需在 `~/.paper-search-pro/config.yaml` 配 openalex_email 或 api_key（免费申请）；NSSD 中文源对无浏览器 UA 的请求返回 403。影响：后续跑该 skill 的标准姿势 = `python -X utf8` + crossref 兜底路径 + 配 openalex email。
+- **2026-11-12 增补 / paper-search-pro / OpenAlex key 已配置但直测 helper 仍 429 的原因**：`search_works` 等 helper 不自动加载 config——必须先调 `openalex_helper.init_pyalex(load_config())` 把 key 挂到 pyalex 全局（agent_search 主入口会做，直接 import helper 单测时容易漏）。标准直测姿势：`load_config() → init_pyalex(c) → helper`；全链路跑通用 `python -X utf8 -m scripts.agent_search`。
