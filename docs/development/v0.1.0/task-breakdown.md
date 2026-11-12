@@ -21,13 +21,13 @@
 
 ## Step 2 花名册解析与对账（FR-05/06/07）
 
-- `engine/tools/roster.py`：openpyxl 读学号/姓名两列，缺列报具体列名；
+- `engine/tools/roster.py`：openpyxl 读学号/姓名两列，缺列报具体列名（FR-03）；
 - `services/reconciliation.py`：花名册 × 提交记录 → 已交/缺交（花名册唯一基准，FR-06）/名单外（FR-07）三分组；
 - `routers/roster.py`：预览与对账查询端点（FR-05）。
 
 ## Step 3 引擎工具层（FR-14/15/18 + FR-10 判定部分）
 
-- `engine/tools/parse_zip.py`：移植 skill `parse_submissions.py`——`fix_name`（cp437/utf-8/gbk/gb18030 三重编码修复）、`extract_top`（嵌套 zip、跳 .git/系统杂物）、`build_record`（尽力解析正则 `^(\d{9,12})-(.+?)(?:@|$)`，未命中→临时名+名单外标记）（FR-02/18：同生多份取正文最长+留痕）、`classify_urls`、`dedup`；子进程调用统一字节安全封装（坑）；
+- `engine/tools/parse_zip.py`：移植 skill `parse_submissions.py`——`fix_name`（cp437/utf-8/gbk/gb18030 三重编码修复）、`extract_top`（嵌套 zip、跳 .git/系统杂物）、`build_record`（尽力解析正则 `^(\d{9,12})-(.+?)(?:@|$)`，未命中→临时名+名单外标记）（FR-02；同生多份合并取正文最长+留痕 = FR-18）、`classify_urls`、`dedup`；子进程调用统一字节安全封装（坑）；
 - `engine/tools/doc_status.py`：移植 skill `doc_status.py` 并按 architecture §3.3 拆层——`base_status()`（通用集）+ `category_status()`（品类注册表，编程类注册仓库判定）（FR-15）；`repo_check='不联网'` 模式显式传参（坑 #20：不用布尔）；
 - `engine/tools/repo_check.py`：URL 清洗（classify_urls 移植）+ 不联网模式（存在即计）（FR-10）；联网检查留接口签名不实现；
 - 单测覆盖：三异常文件名、判定边界（仅图片/内容极少/内容不相关/格式未解析）。
