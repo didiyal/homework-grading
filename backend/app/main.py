@@ -1,53 +1,25 @@
-"""FastAPI 入口：应用实例、CORS、统一异常处理、DB 引擎/会话注入。
+"""FastAPI 入口：应用实例、CORS、统一异常处理、路由注册。
 
 统一响应包装：成功 {"ok": true, ...}；失败 {"ok": false, "code": .., "message": ..}。
 """
 from __future__ import annotations
 
 import logging
-from typing import Iterator
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import ensure_data_dirs, get_settings
+from app.db import SessionLocal, get_db  # noqa: F401  re-export 兼容旧引用
+from app.errors import AppError  # noqa: F401  re-export 兼容旧引用
 from app.models import Base
+from app.routers import batches, uploads
 
 logger = logging.getLogger("grading")
 
 settings = get_settings()
 ensure_data_dirs()  # 启动即建 data/uploads 与 data/outputs
-
-# —— 同步 SQLAlchemy 引擎 + 会话工厂 ——
-engine = create_engine(
-    settings.database_url,
-    pool_pre_ping=True,   # 远程 MySQL：取连接前探活，防陈旧连接
-    pool_recycle=3600,    # MySQL wait_timeout 内回收
-    future=True,
-)
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
-
-
-def get_db() -> Iterator[Session]:
-    """请求级会话依赖：用完即关。"""
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
-class AppError(Exception):
-    """业务异常：携带稳定 code 与人读 message，由全局处理器统一序列化。"""
-
-    def __init__(self, code: str, message: str, status_code: int = 400):
-        super().__init__(message)
-        self.code = code
-        self.message = message
-        self.status_code = status_code
 
 
 # —— 应用实例 ——
@@ -86,3 +58,8 @@ async def unhandled_error_handler(_: Request, exc: Exception) -> JSONResponse:
 def health() -> dict:
     """健康检查（Step 0 完成标志之一）。"""
     return {"ok": True, "app": "grading", "version": "0.1.0"}
+
+
+# —— 路由注册：三材料上传 + 批次门闩（Step 1）——
+app.include_router(uploads.router)
+app.include_router(batches.router)

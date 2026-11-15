@@ -1,0 +1,109 @@
+"""上传落盘服务：三材料统一在此写盘，路径入库（文件本体不进库）。
+
+规则（Step 1）：
+- 目录：{data_dir}/uploads/{batch_id}/，文件名固定 = kind + 原扩展名（assignment.docx / submissions.zip / roster.xlsx）；
+- 格式校验：按 kind 的允许扩展名白名单，不符抛 AppError(415)；
+- 大小限制：200MB，流式读取累计超限即抛 AppError(413)，不整包进内存；
+- 原子写：先写 .tmp 再 rename，中断不会留下半个真名文件。
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from fastapi import UploadFile
+
+from app.config import get_settings
+from app.errors import AppError
+
+# 大小上限 200MB
+MAX_UPLOAD_SIZE = 200 * 1024 * 1024
+
+# 各材料类型的扩展名白名单（FR-01/02/03；校验只看扩展名大小写不敏感）
+ALLOWED_EXTS: dict[str, set[str]] = {
+    "assignment": {".docx", ".pdf", ".md", ".txt"},
+    "submissions": {".zip"},
+    "roster": {".xlsx"},
+}
+
+# 各材料类型落盘的固定文件名（无扩展名部分）
+_FIXED_BASENAME: dict[str, str] = {
+    "assignment": "assignment",
+    "submissions": "submissions",
+    "roster": "roster",
+}
+
+# 流式拷贝缓冲：8MB
+_CHUNK = 8 * 1024 * 1024
+
+
+def extract_ext(filename: str | None) -> str:
+    """从客户端文件名安全提取小写扩展名（含点），无扩展名返回空串。
+
+    只剥路径部分防穿越；不清洗字符——中文名是常态（雨课堂导出），
+    落盘名固定为 kind+ext，原始名不会被用作磁盘文件名。
+    """
+    base = os.path.basename((filename or "").replace("\\", "/"))
+    return Path(base).suffix.lower()
+
+
+def batch_upload_dir(batch_id: int | str) -> Path:
+    """某批次的上传目录：{data_dir}/uploads/{batch_id}/（相对路径锚定 backend/）。"""
+    root = Path(get_settings().data_dir)
+    if not root.is_absolute():
+        root = Path(__file__).resolve().parent.parent.parent / root
+    return root / "uploads" / str(batch_id)
+
+
+def save_upload(batch_id: int | str, kind: str, upload: UploadFile) -> str:
+    """校验并流式落盘一个上传文件，返回入库用的相对路径字符串。
+
+    - kind：assignment / submissions / roster；
+    - 扩展名不符 → AppError(415)；超 200MB → AppError(413)；
+    - 原子写：先 .tmp 再 rename。
+    """
+    allowed = ALLOWED_EXTS.get(kind)
+    if allowed is None:
+        raise AppError("invalid_kind", f"未知的材料类型: {kind}", status_code=400)
+
+    ext = extract_ext(upload.filename)
+    if ext not in allowed:
+        fmt = " / ".join(sorted(allowed))
+        raise AppError(
+            "unsupported_format",
+            f"不支持的格式，仅接受 {fmt}",
+            status_code=415,
+        )
+
+    target_dir = batch_upload_dir(batch_id)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    final_path = target_dir / f"{_FIXED_BASENAME[kind]}{ext}"
+    tmp_path = target_dir / f"{_FIXED_BASENAME[kind]}{ext}.tmp"
+
+    # 流式写盘：累计字节数，超限即删临时文件并抛 413
+    written = 0
+    try:
+        with tmp_path.open("wb") as out:
+            while True:
+                chunk = upload.file.read(_CHUNK)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > MAX_UPLOAD_SIZE:
+                    raise AppError(
+                        "file_too_large",
+                        "文件超过 200MB 限制",
+                        status_code=413,
+                    )
+                out.write(chunk)
+        # 原子改名（Windows 下目标存在时 rename 会失败，先显式覆盖）
+        if final_path.exists():
+            final_path.unlink()
+        tmp_path.rename(final_path)
+    finally:
+        # 任何异常路径都清理临时文件残留
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+    # 入库路径统一相对 data/ 根，形如 uploads/{batch_id}/assignment.docx
+    return f"uploads/{batch_id}/{final_path.name}"
