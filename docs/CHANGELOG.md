@@ -14,3 +14,4 @@
 - 2026-11-11~12 需求挖掘 5 轮问答完成，结论落档 decision-log.md（18 条决策）
 - 2026-10-28 克隆 homework-statistics 参考仓库并完成代码阅读（雨课堂下载 + 统计工具集）
 - 2026-11-15 **变更** testing-strategy.md 测试分层升级为四层测试金字塔（L1 组件确定性/L2 组件 LLM 格式/L3 轨迹过程/L4 终态质量锚点），依据业界 agent 测试共识（LangSmith/DeepEval/Anthropic）；LLM-as-judge 留 v0.3 评估
+- 2026-11-16 **新增** backend Step 0~4 五卡实施完成（骨架十表 ORM/上传门闩/花名册对账/引擎工具层移植/LLM 四函数+契约路由），全量测试 106 passed；依赖冲突锁定（pydantic-ai-slim 1.0.18/openai 2.14.0/otel 1.43.0）；GLM 真 key 待 Step 5 验收轮
