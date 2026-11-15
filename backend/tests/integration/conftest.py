@@ -48,3 +48,18 @@ def client(tmp_path, monkeypatch):
 
     app.dependency_overrides.clear()
     engine.dispose()
+
+
+@pytest.fixture()
+def db(client):
+    """与 client 同一内存库的直连会话：测试里直接插 Student/Submission 等记录。
+
+    依赖 client 夹具（数据库由 client 建），测试结束由 client 的清理统一关引擎。
+    """
+    # 从 app 的依赖覆盖里拿同一个 sessionmaker：与 HTTP 侧完全同库
+    override = app.dependency_overrides[get_db]
+    session = next(override())
+    try:
+        yield session
+    finally:
+        session.close()

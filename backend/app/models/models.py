@@ -55,7 +55,13 @@ class Batch(Base):
 
 
 class Student(Base):
-    """学生：从提交包解析出的名单（批次内唯一）。"""
+    """学生：从提交包解析出的名单（批次内唯一）。
+
+    status 由对账服务（Step 2 reconcile）维护：
+    - present  = 已交（提交 sid ∈ 花名册）；
+    - missing  = 缺交（花名册 − 已交，FR-06 花名册为唯一基准）；
+    - roster_only = 名单学生尚未参与对账（写入时的初始态）。
+    """
 
     __tablename__ = "students"
     __table_args__ = (
@@ -69,6 +75,11 @@ class Student(Base):
     )
     sid: Mapped[str] = mapped_column(String(32), nullable=False, comment="学号")
     name: Mapped[str] = mapped_column(String(64), nullable=False, comment="姓名")
+    status: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="roster_only",
+        server_default="roster_only",
+        comment="roster_only/present/missing（对账状态，Step 2）",
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 

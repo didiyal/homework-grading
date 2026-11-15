@@ -56,6 +56,7 @@ def _upload_and_bind(
     size = file.size
 
     # 路径写回：assignment/submissions 直接进 Batch 字段；roster 建 Roster 记录并关联
+    extra: dict = {}
     if kind == "assignment":
         batch.assignment_file_path = rel_path
     elif kind == "submissions":
@@ -65,9 +66,10 @@ def _upload_and_bind(
         db.add(roster)
         db.flush()
         batch.roster_path = rel_path  # 同步写 Batch 字段，门闩只看 Batch
+        extra["roster_id"] = roster.id  # Step 2：回传 roster_id 供预览端点用
 
     db.commit()
-    return {"batch_id": batch.id, "file": rel_path, "size": size}
+    return {"batch_id": batch.id, "file": rel_path, "size": size, **extra}
 
 
 @router.post("/assignment")

@@ -107,3 +107,16 @@ def save_upload(batch_id: int | str, kind: str, upload: UploadFile) -> str:
 
     # 入库路径统一相对 data/ 根，形如 uploads/{batch_id}/assignment.docx
     return f"uploads/{batch_id}/{final_path.name}"
+
+
+def resolve_data_path(rel_path: str | Path) -> Path:
+    """把入库的相对路径（uploads/{batch_id}/xx.xlsx）解析回磁盘绝对路径。
+
+    相对路径锚定 backend/ 下的 data 根（与 batch_upload_dir 同一基准）；
+    已是绝对路径则原样返回（容错手工插入的数据）。
+    """
+    root = Path(get_settings().data_dir)
+    if not root.is_absolute():
+        root = Path(__file__).resolve().parent.parent.parent / root
+    p = Path(rel_path)
+    return p if p.is_absolute() else root / p
