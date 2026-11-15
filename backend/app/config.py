@@ -1,0 +1,49 @@
+"""集中配置：DB 连接、数据目录、LLM Provider。
+
+纪律：key/连接串不入库、不进 Git，只从 backend/.env（或环境变量）读取。
+"""
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# backend/ 目录锚点：.env 与 data/ 都以它为基准，不受启动时工作目录影响
+BASE_DIR = Path(__file__).resolve().parent.parent
+ENV_FILE = BASE_DIR / ".env"
+
+
+class Settings(BaseSettings):
+    """pydantic-settings 配置类：字段名与 .env 键一一对应。"""
+
+    model_config = SettingsConfigDict(
+        env_file=str(ENV_FILE),
+        env_file_encoding="utf-8",
+        extra="ignore",  # .env 里的多余键不报错
+    )
+
+    # —— 数据库（MySQL 5.7 + PyMySQL，注意 5.7 不支持 CHECK 强制/函数默认值）——
+    database_url: str = "mysql+pymysql://localhost/grading?charset=utf8mb4"
+
+    # —— 数据目录：文件本体落盘（uploads/outputs），路径才入库 ——
+    data_dir: str = "./data"
+
+    # —— LLM Provider（OpenAI 兼容端点，GLM）——
+    llm_provider: str = "glm"
+    llm_base_url: str = ""
+    llm_api_key: str = ""
+    llm_model: str = ""
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """全局单例配置（进程内只读一次 .env）。"""
+    return Settings()
+
+
+def ensure_data_dirs() -> None:
+    """启动时自动创建 data/uploads 与 data/outputs（相对路径锚定 backend/）。"""
+    root = Path(get_settings().data_dir)
+    if not root.is_absolute():
+        root = BASE_DIR / root
+    (root / "uploads").mkdir(parents=True, exist_ok=True)
+    (root / "outputs").mkdir(parents=True, exist_ok=True)

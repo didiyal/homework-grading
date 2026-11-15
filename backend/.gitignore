@@ -1,0 +1,11 @@
+# 虚拟环境与缓存
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 敏感配置：连接串与 API key，禁止入库（.gitignore 第 7 行 .env 规则的本地兜底）
+.env
+
+# 运行期数据：文件本体落盘，不入 Git
+data/
