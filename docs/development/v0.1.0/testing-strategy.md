@@ -2,14 +2,19 @@
 
 > 测试地图 = product 验收标准 [AC-V010-01~18](../../product/v0.1.0/acceptance-criteria.md)；回归基准 = skill 41 份实测批次（2026-10-20 HydraulicTeach 实验一口径）。测试坑对齐 [memory/pitfalls.md](../../../memory/pitfalls.md)。
 
-## 1. 分层
+## 1. 分层（四层测试金字塔，2026-11-15 按业界 agent 测试共识补正）
 
-| 层 | 工具 | 覆盖 |
-|---|---|---|
-| 单元测试 | pytest + 覆盖率 | 引擎纯函数：文件名解析、判定分层、封顶规则、对账逻辑、Excel 生成结构 |
-| 集成测试 | pytest + httpx(TestClient) + SQLite 内存库（生产 MySQL 行为一致场景外另验） | 上传→建批→契约→批改→结果→导出 全链路 |
-| LLM 调用测试 | 录制回放（respx/vcr.py 模拟 GLM 端点） | 评分 JSON 合规、封顶兜底、契约合并维度调整展示 |
-| 手动验收 | 41 份真实批次 | AC 全量 + 统计人工抽验 |
+> 背景：LLM 输出非确定，agent 测试 = 只测确定的部分——**格式、规则、过程**；质量层用统计锚点对照而非逐分断言。方法分类参照 LangSmith（code evaluator / LLM-as-judge / dataset-experiment）、DeepEval（组件/轨迹/终态三级 + pytest 集成）、Anthropic 工程博客（工具防错、沙盒大量跑）。
+
+| 层 | 测什么 | 工具 | 判分方式 | 跑法 |
+|---|---|---|---|---|
+| L1 组件级·确定性 | parse_zip 三异常文件名、判定分层、封顶规则、对账、Excel 结构 | pytest 传统断言 | 代码判分（必须全绿） | 每次提交全跑 |
+| L2 组件级·LLM | keyword_extract / contract_merge / image_understand / scoring 的**输出格式**（JSON 合法、字段齐全、0-100、封顶兜底生效）——不锁具体分数 | 录制回放（respx 模拟 GLM 端点） | 代码判分（结构断言） | 每次提交全跑（不花钱） |
+| L3 轨迹级 | **过程而非结果**：固定计划执行器 6 步按序发生、失败隔离（单生失败继续下一生）、进度推进、中断标记 interrupted | 假 LLM（录制回放）跑全管线，断言调用序列与状态机 | 代码判分 | Step 5 起随集成跑 |
+| L4 终态·质量 | 批改质量 vs skill 41 份基准：解析 41 条/URL 33/仅基础分 8/复核 8 等**统计锚点对照**（不逐分对齐，LLM 非确定） | 真端点冒烟 + 人工抽验 | 锚点对照 + 人工 | 验收轮才跑（成本控制） |
+
+- LLM-as-judge（拿另一模型按 rubric 打分）与 dataset/experiment 工作流：**v0.1 不引入**（一期管线固定，确定性测试已覆盖；v0.3 动态计划+深度分析时再评估 DeepEval/LangSmith 集成）。
+- 真端点冒烟仅在验收轮执行（测试策略第 5 节纪律不变）。
 
 ## 2. 单元测试重点（对应 AC）
 
