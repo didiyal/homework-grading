@@ -48,7 +48,8 @@ _PROMPT_TMPL = """你是课程作业批改系统的评分契约生成器。请�
 基础分规则、异常封顶规则（仅图片/内容极少/内容不相关/格式未解析⇒只给基础分）、特征词切题判定标准。\
 严厉度语义：宽松=有证据即给分；适中=按证据给满；严格=按规范度扣分。
 2. dimension_overrides：列出每个评分维度的调整（dimension/change/reason），\
-其中由「其他要求」引发的调整必须逐条显式写出并注明理由；若无其他要求则各维度标「维持」。"""
+其中由「其他要求」引发的调整必须逐条显式写出并注明理由；若无其他要求则各维度标「维持」。
+3. 契约文本控制在 200 字内：语义完整即可，不要展开示例与解释。"""
 
 
 def _form_view(form: dict) -> dict:
@@ -86,7 +87,7 @@ def merge_contract(form: dict, extra_requirements: str) -> MergedContract:
         keywords="、".join(f["keywords"]) if f["keywords"] else "（无，由 LLM 按作业性质自拟切题标准）",
         extra_requirements=extra or "（无其他要求）",
     )
-    merged: MergedContract = call_llm("contract_merge", prompt, MergedContract)
+    merged: MergedContract = call_llm("contract_merge", prompt, MergedContract, max_tokens=800)
     # 兜底：merged_policy 为空则视为无效输出
     if not (merged.merged_policy or "").strip():
         raise ValueError("contract_merge 返回空 merged_policy")

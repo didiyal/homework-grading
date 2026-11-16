@@ -58,5 +58,6 @@ def understand_images(image_paths: list[str | Path], context_text: str) -> str:
         prompt,
         str,
         images=images,
+        max_tokens=600,
     )
     return (result or "").strip()

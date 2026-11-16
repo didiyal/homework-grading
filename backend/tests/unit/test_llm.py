@@ -308,6 +308,23 @@ class TestScoring:
         assert "液压回路 HMI 界面截图" in _last_prompt_text(route)
 
 
+# ---------- max_tokens 上限下发（决策 D-19） ----------
+class TestMaxTokensSetting:
+    def test_max_tokens_reaches_request_body(self, glm_mock):
+        """call_llm 的 max_tokens 经 model_settings 下发 → 请求体 max_completion_tokens 字段。
+
+        pydantic-ai 1.0.18 的 OpenAIChatModel 把 ModelSettings.max_tokens 映射为
+        OpenAI 兼容请求体的 max_completion_tokens（models/openai.py:496）。
+        """
+        router, _ = glm_mock
+        route = _mock_chat(router, _chat_response(tool_args=_tool_args(["液压", "回路"])))
+
+        extract_keywords("作业要求文本")
+
+        body = json.loads(route.calls.last.request.content.decode("utf-8"))
+        assert body["max_completion_tokens"] == 300  # keyword_extract 的上限
+
+
 # ---------- LlmCall 留痕 ----------
 class TestLlmCallTrail:
     def test_call_recorded_with_tokens_and_latency(self, glm_mock):

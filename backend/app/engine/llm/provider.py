@@ -16,10 +16,12 @@ import time
 from datetime import datetime
 from typing import Any, TypeVar
 
+from openai import AsyncOpenAI, OpenAIError
 from pydantic_ai import Agent, BinaryContent
 from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.settings import ModelSettings
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -27,6 +29,9 @@ from app.errors import AppError
 from app.models import LlmCall
 
 logger = logging.getLogger("grading.llm")
+
+# HTTP 层硬超时（决策 D-19）：coding 模型思考链过长时由网络层兜底掐断，防拖死批改管线
+LLM_HTTP_TIMEOUT_SECONDS = 180.0
 
 OutputT = TypeVar("OutputT")
 
@@ -39,7 +44,13 @@ def _build_model() -> OpenAIChatModel:
     s = get_settings()
     return OpenAIChatModel(
         s.llm_model,
-        provider=OpenAIProvider(base_url=s.llm_base_url, api_key=s.llm_api_key),
+        provider=OpenAIProvider(
+            openai_client=AsyncOpenAI(
+                base_url=s.llm_base_url,
+                api_key=s.llm_api_key,
+                timeout=LLM_HTTP_TIMEOUT_SECONDS,
+            ),
+        ),
     )
 
 
@@ -105,11 +116,14 @@ def call_llm(
     output_type: type[OutputT],
     images: list[tuple[bytes, str]] | None = None,
     batch_id: int | None = None,
+    max_tokens: int = 1024,
 ) -> OutputT:
     """统一 LLM 调用入口。
 
     - prompt：字符串，或「文本 + BinaryContent 混合列表」（vision 场景）；
     - images：可选 [(png_bytes, media_type), ...]，附加为多模态内容；
+    - max_tokens：输出上限（决策 D-19：压住 coding 模型思考链，防结构化调用动辄几分钟），
+      经 model_settings=ModelSettings(max_tokens=...) 下发到请求体 max_completion_tokens；
     - 返回结构化输出 result.output；
     - 网络失败/超时/HTTP 错误/输出校验失败 → AppError("llm_unreachable" / "llm_bad_output")。
 
@@ -125,17 +139,27 @@ def call_llm(
         content = prompt if isinstance(prompt, str) else str(prompt)
 
     agent = get_agent(output_type)
+    # 模型设置（决策 D-19）：max_tokens 上限经 ModelSettings 下发 → 请求体 max_completion_tokens；
+    # llm_disable_thinking=True 时经 extra_body 关思考链（Ark coding 模型的思考 token
+    # 计入 max_completion_tokens 预算，不关会把结构化输出 JSON 截断 ⇒ 校验重试耗尽）。
+    settings = get_settings()
+    model_settings: dict[str, Any] = {"max_tokens": max_tokens}
+    if getattr(settings, "llm_disable_thinking", False):
+        model_settings["extra_body"] = {"thinking": {"type": "disabled"}}
     started = time.perf_counter()
     try:
-        result = agent.run_sync(content)
+        result = agent.run_sync(
+            content,
+            model_settings=ModelSettings(**model_settings),
+        )
     except (ModelHTTPError, UnexpectedModelBehavior) as exc:
         # 模型端 HTTP 错误 / 输出校验重试耗尽
         latency = int((time.perf_counter() - started) * 1000)
         _record_llm_call(function_name, _digest(str(content)), None, latency, None, batch_id)
         code = "llm_bad_output" if isinstance(exc, UnexpectedModelBehavior) else "llm_unreachable"
         raise AppError(code, f"LLM 调用失败（{function_name}）: {code}", status_code=502) from exc
-    except (ConnectionError, TimeoutError, OSError) as exc:
-        # 连接失败/超时（httpx 网络层异常统一归到这里）
+    except (OpenAIError, ConnectionError, TimeoutError, OSError) as exc:
+        # 连接失败/超时（openai SDK 网络层异常不含于 httpx 异常链，单独归到这里）
         latency = int((time.perf_counter() - started) * 1000)
         _record_llm_call(function_name, _digest(str(content)), None, latency, None, batch_id)
         raise AppError("llm_unreachable", f"LLM 端点不可达（{function_name}）", status_code=502) from exc

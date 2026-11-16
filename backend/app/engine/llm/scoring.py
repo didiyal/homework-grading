@@ -109,8 +109,8 @@ def score_one(
         image_desc=image_desc or "（无图片描述）",
     )
 
-    # LLM 输出（允许其 JSON 越界，clamp 在代码侧做）
-    raw: ScoreResult = call_llm("score", prompt, ScoreResult)
+    # LLM 输出（允许其 JSON 越界，clamp 在代码侧做）；max_tokens=1024 压住思考链（D-19）
+    raw: ScoreResult = call_llm("score", prompt, ScoreResult, max_tokens=1024)
 
     score = int(raw.score)
     if score < 0:

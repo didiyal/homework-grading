@@ -26,6 +26,6 @@ def extract_keywords(assignment_text: str, max_n: int = 10) -> list[str]:
     """
     prompt = _PROMPT_TMPL.format(max_n=max_n, assignment_text=assignment_text[:3000])
     # LLM 可能多给，代码侧截断到 max_n（不信 LLM 自觉）
-    keywords: list[str] = call_llm("keyword_extract", prompt, list[str])
+    keywords: list[str] = call_llm("keyword_extract", prompt, list[str], max_tokens=300)
     cleaned = [kw.strip() for kw in keywords if isinstance(kw, str) and kw.strip()]
     return cleaned[:max_n]

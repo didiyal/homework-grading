@@ -32,6 +32,9 @@ class Settings(BaseSettings):
     llm_base_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+    # 思考链开关（决策 D-19 复测发现：Ark coding 模型的思考 token 计入 max_completion_tokens
+    # 预算，会把结构化输出 JSON 截断 ⇒ 需在请求体 extra_body 里显式关闭；GLM/Ark 均认此参数）
+    llm_disable_thinking: bool = False
 
 
 @lru_cache

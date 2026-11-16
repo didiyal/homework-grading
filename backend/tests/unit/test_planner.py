@@ -129,7 +129,7 @@ def _fake_call_llm(calls: list[str]):
     其他函数名出现 = 管线越界（keyword/merge 不在批改计划内），直接断言失败。
     """
 
-    def fake(function_name, prompt, output_type, images=None, batch_id=None):
+    def fake(function_name, prompt, output_type, images=None, batch_id=None, **kwargs):
         calls.append(function_name)
         if function_name == "score":
             if BAD_NOTE_MARK in prompt:
