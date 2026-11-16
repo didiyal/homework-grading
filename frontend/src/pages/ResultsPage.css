@@ -1,0 +1,10 @@
+/* base_only 整行浅黄高亮（FR-19；warning 浅底）——ProTable rowClassName 挂 .base-only-row */
+.base-only-row > td {
+  background: #fffbe6;
+}
+
+/* 悬停时保持可读：比默认 hover 底色略深 */
+.ant-table-row-hover.base-only-row > td,
+.ant-table-row:hover.base-only-row > td {
+  background: #fff1b8;
+}

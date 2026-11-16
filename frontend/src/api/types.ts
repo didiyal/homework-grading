@@ -1,0 +1,188 @@
+/**
+ * 后端 API 类型定义集中地（frontend-design.md §3/§6）。
+ * 全部按后端 routers 实际响应字段核对（2026-11-16 审查通读），前端不发明字段。
+ */
+
+/** 批次状态机：pending → running → done / interrupted / failed */
+export type BatchStatus = 'pending' | 'running' | 'done' | 'interrupted' | 'failed'
+
+/** 页 0 列表行：GET /api/batches 元素 */
+export interface Batch {
+  batch_id: number
+  name: string
+  status: BatchStatus | null
+  materials: {
+    assignment: boolean
+    submissions: boolean
+    roster: boolean
+  }
+  students_count: number
+  created_at: string | null
+}
+
+/** GET /api/batches/{id} 批次概览（上传页回显三材料） */
+export interface BatchDetail {
+  ok: true
+  batch_id: number
+  name: string
+  status: BatchStatus | null
+  materials: {
+    assignment: boolean
+    submissions: boolean
+    roster: boolean
+  }
+  created_at: string | null
+}
+
+/** 契约表单入参（PUT /api/contracts/{id} body） */
+export interface ContractForm {
+  assignment_type: '报告类' | '编程类'
+  severity: '宽松' | '适中' | '严格'
+  base_score: number
+  topic_keywords: string[]
+  extra_requirements: string
+}
+
+/** 维度增/降权项（LLM 合并产出，dimension_overrides 元素） */
+export interface DimensionOverride {
+  dimension: string
+  action: 'increase' | 'decrease' | 'add' | 'remove' | string
+  /** 权重变化幅度/说明，LLM 输出可能缺省 */
+  delta?: number | string
+  reason?: string
+  [key: string]: unknown
+}
+
+/** 契约（GET/PUT /api/contracts/{id} 响应，含 ok:true 合并字段） */
+export interface Contract extends ContractForm {
+  ok: true
+  batch_id: number
+  merged_policy: string
+  dimension_overrides: DimensionOverride[]
+  confirmed_by_teacher: boolean
+}
+
+/** 批改失败清单元素（progress.failures，planner fixed.py 写入 {sid, error}） */
+export interface ProgressFailure {
+  sid: string
+  error: string
+}
+
+/** 进度轮询响应 GET /api/batches/{id}/progress */
+export interface Progress {
+  ok: true
+  status: BatchStatus
+  done: number
+  total: number
+  current_sid: string | null
+  failures: ProgressFailure[]
+}
+
+/** 结果页行：GET /api/batches/{id}/results 元素（FR-19 展示口径） */
+export type GradeStatus = 'done' | 'failed' | 'pending' | string
+
+export interface ResultRow {
+  grade_id: number
+  student_id: number
+  sid: string
+  name: string
+  final_score: number | null
+  machine_score: number | null
+  base_only: boolean
+  doc_status: string | null
+  abnormal_notes: string[]
+  comment: string | null
+  score_basis: string | null
+  status: GradeStatus
+  error_message: string | null
+}
+
+/** 改分响应 PATCH /api/grades/{grade_id} */
+export interface GradePatchResult {
+  ok: true
+  grade_id: number
+  machine_score: number | null
+  final_score: number
+  comment: string | null
+  revision_id: number
+}
+
+/** 复核清单行：GET /api/batches/{id}/review 元素（FR-21） */
+export interface ReviewItem {
+  grade_id: number
+  sid: string
+  name: string
+  final_score: number | null
+  machine_score: number | null
+  doc_status: string | null
+  abnormal_notes: string[]
+  review_reason: string
+  status: GradeStatus
+  error_message: string | null
+}
+
+/** 对账三分组：GET /api/batches/{id}/reconciliation（FR-06/07） */
+export interface ReconciliationEntry {
+  sid: string
+  name: string
+  /** 仅 extra 组带：提交来源文件名 basename */
+  file?: string
+}
+
+export interface Reconciliation {
+  ok: true
+  batch_id: number
+  present: ReconciliationEntry[]
+  missing: ReconciliationEntry[]
+  extra: ReconciliationEntry[]
+}
+
+/** 统计报表：GET /api/batches/{id}/stats（FR-23） */
+export interface Stats {
+  ok: true
+  batch_id: number
+  batch_name: string
+  submitted: number
+  missing: number
+  total_students: number
+  scored_count: number
+  max: number | null
+  min: number | null
+  avg: number | null
+  /** 五段分布：0-59 / 60-69 / 70-79 / 80-89 / 90-100 → 人数 */
+  score_dist: Record<string, number>
+  abnormal_by_status: Record<string, number>
+  pending_review: number
+}
+
+/** 上传响应（POST /api/uploads/*）：roster 额外带 roster_id */
+export interface UploadResult {
+  ok: true
+  batch_id: number
+  file: string
+  size: number | null
+  roster_id?: number
+}
+
+/** 名单预览：GET /api/rosters/{id}（FR-05） */
+export interface RosterPreview {
+  ok: true
+  roster_id: number
+  batch_id: number
+  total: number
+  students: { sid: string; name: string }[]
+}
+
+/** 建批次门闩响应：POST /api/batches */
+export interface CreateBatchResult {
+  ok: true
+  batch_id: number
+  status: BatchStatus | string
+}
+
+/** 后端统一错误体（{"ok":false,"code","message"}，AppError 口径） */
+export interface ApiErrorBody {
+  ok: false
+  code: string
+  message: string
+}
