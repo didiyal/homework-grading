@@ -2,6 +2,9 @@
 
 - POST /api/batches：输入 batch_id，校验 Batch 记录里三材料路径齐备
   （作业要求 / 学生提交包 / 花名册），缺哪项报哪项；齐备返回 pending 状态。
+- GET  /api/batches：批次列表（页 0 数据源，created_at 倒序 + 每批学生数聚合）。
+- PATCH /api/batches/{id}：批次重命名（任意状态可改，改名无害）。
+- DELETE /api/batches/{id}：删除批次（running 禁删；ORM 级联清子表 + 磁盘文件清理）。
 - POST /api/batches/{id}/parse：先解析提交包入库（Student/Submission），
   供对账联动与预览；start 的固定计划内会幂等重解析，未预 parse 也能直接 start
   （设计取舍注明：独立端点 = 老师在契约配置前就能看到名单/对账）。
@@ -12,13 +15,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.engine.planner.fixed import parse_and_persist
 from app.errors import AppError
-from app.models import Batch
+from app.models import Batch, Student
 from app.services.grading_runner import read_progress, start_batch
+from app.services.storage import delete_batch_files
 
 router = APIRouter(prefix="/api/batches", tags=["batches"])
 
@@ -29,11 +34,21 @@ _GATE_ITEMS: list[tuple[str, str]] = [
     ("roster_path", "花名册"),
 ]
 
+# 列表端点 ?status= 的合法取值（与 Batch.status 状态机一致）
+_VALID_STATUSES = ("pending", "running", "done", "interrupted", "failed")
+
 
 class CreateBatchIn(BaseModel):
     """建批次入参：三材料已上传后的批次 id。"""
 
     batch_id: int
+
+
+class RenameBatchIn(BaseModel):
+    """重命名入参：name 必填字符串；strip/空串/长度校验在路由层显式做，
+    保证空串返回 400 invalid_batch_name（而非 pydantic 默认 422）。"""
+
+    name: str
 
 
 def _get_batch_or_404(db: Session, batch_id: int) -> Batch:
@@ -60,6 +75,53 @@ def create_batch(payload: CreateBatchIn, db: Session = Depends(get_db)) -> dict:
     return {"ok": True, "batch_id": batch.id, "status": batch.status or "pending"}
 
 
+@router.get("")
+def list_batches(status: str | None = None, db: Session = Depends(get_db)) -> dict:
+    """批次列表（页 0 数据源）：created_at 倒序（新批次在前）+ 可选状态过滤。
+
+    - 每行含 materials 三材料 bool（同 GET /{id} 口径）与 students_count；
+    - students_count 用一次 group by 聚合取全量（禁止循环 N+1）；
+    - 非法 status 值 → 400 invalid_status（防止静默空结果让前端误判「没有批次」）。
+    """
+    if status is not None and status not in _VALID_STATUSES:
+        raise AppError(
+            "invalid_status",
+            f"非法状态过滤值: {status}，可选 {'/'.join(_VALID_STATUSES)}",
+            status_code=400,
+        )
+
+    query = db.query(Batch)
+    if status is not None:
+        query = query.filter(Batch.status == status)
+    batches = query.order_by(Batch.created_at.desc(), Batch.id.desc()).all()
+
+    # 一次聚合查询拿各批次学生数（batch_id → count），避免逐批 N+1
+    counts = dict(
+        db.query(Student.batch_id, func.count(Student.id))
+        .group_by(Student.batch_id)
+        .all()
+    )
+
+    return {
+        "ok": True,
+        "batches": [
+            {
+                "batch_id": b.id,
+                "name": b.name,
+                "status": b.status,
+                "materials": {
+                    "assignment": bool(b.assignment_file_path),
+                    "submissions": bool(b.submissions_zip_path),
+                    "roster": bool(b.roster_path),
+                },
+                "students_count": counts.get(b.id, 0),
+                "created_at": b.created_at.isoformat() if b.created_at else None,
+            }
+            for b in batches
+        ],
+    }
+
+
 @router.get("/{batch_id}")
 def get_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
     """批次概览：三材料有无 + 状态（前端上传页据此置灰「开始批改」）。"""
@@ -77,6 +139,55 @@ def get_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
         },
         "created_at": batch.created_at.isoformat() if batch.created_at else None,
     }
+
+
+@router.patch("/{batch_id}")
+def rename_batch(batch_id: int, payload: RenameBatchIn, db: Session = Depends(get_db)) -> dict:
+    """批次重命名（页 0 操作列）：任意状态可改名——改名不影响任何批改状态与数据。"""
+    batch = _get_batch_or_404(db, batch_id)
+
+    name = payload.name.strip()
+    # 显式空串/超长检查返回 400 invalid_batch_name（pydantic 层不拦，见 RenameBatchIn 注释）
+    if not name or len(name) > 128:
+        raise AppError(
+            "invalid_batch_name",
+            "批次名需为 1~128 个字符（strip 后非空）",
+            status_code=400,
+        )
+
+    batch.name = name
+    db.commit()
+    return {"ok": True, "batch_id": batch.id, "name": batch.name}
+
+
+@router.delete("/{batch_id}")
+def delete_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
+    """删除批次（页 0 操作列）：running 禁删（批改中删了线程还在写库）；其余状态放行。
+
+    删除语义：
+    - 子表靠 DB 级 ondelete=CASCADE 跟删（models.py 十表 FK 全带 ondelete；
+      Student/Submission/Grade/GradeRevision/ScoringContract/Roster/RosterStudent/
+      BatchStat 级联，llm_calls SET NULL 留痕）；测试用 SQLite 需 conftest 打开
+      PRAGMA foreign_keys 才与生产 InnoDB 行为一致（见 tests/conftest.py）；
+    - 磁盘文件（uploads/{batch_id}/ 含 _extracted、outputs/{batch_id}/ 导出件）
+      由 delete_batch_files 统一清理，目录不存在静默跳过。
+    """
+    batch = _get_batch_or_404(db, batch_id)
+
+    if batch.status == "running":
+        raise AppError(
+            "batch_already_running",
+            f"批次 {batch_id} 正在批改中，禁止删除",
+            status_code=409,
+        )
+
+    db.delete(batch)  # 级联删子表（DB 层 ondelete=CASCADE）
+    db.commit()
+
+    # DB 记录提交后再清磁盘：文件清理失败不回滚已删记录（磁盘清理幂等可重试）
+    delete_batch_files(batch_id)
+
+    return {"ok": True, "deleted_batch_id": batch_id}
 
 
 @router.post("/{batch_id}/parse")

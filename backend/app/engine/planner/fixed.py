@@ -42,6 +42,7 @@ from app.engine.tools import repo_check as repo_check_tool
 from app.engine.tools.doc_status import is_normal
 from app.errors import AppError
 from app.models import Batch, BatchStat, Grade, ScoringContract, Student, Submission
+from app.services.reconciliation import reconcile
 from app.services.storage import resolve_data_path
 
 logger = logging.getLogger("grading.planner")
@@ -138,6 +139,10 @@ def parse_and_persist(batch: Batch, db: Session, services: PlanServices | None =
     - 未命中学号的记录（sid=''，名单外/无法识别）不入库——无法挂 Grade，计入 skipped
       （FR-07 名单外口径由对账的 extra 组承接「有 sid 但不在名册」的提交）；
     - 已有花名册学生行的姓名不覆盖（对账写入的真名优先于文件名派生名）；
+    - 解析 commit 成功后自动触发对账（reconcile）刷新 Student.status=
+      present/missing/extra（对账自动挂载：统计页/对账页不再依赖老师手动触发）；
+      对账失败不阻断解析主流程——花名册未上传时 roster_not_found 是常态，
+      其余异常 logger.warning 留痕后跳过，Student.status 保持入库时的值。
     - 返回 {"parsed", "students", "skipped", "records": sid → SubmissionRecord}。
     """
     services = services or PlanServices()
@@ -181,6 +186,19 @@ def parse_and_persist(batch: Batch, db: Session, services: PlanServices | None =
             sub.text_len = rec.text_len
         students += 1
     db.commit()
+
+    # —— 解析 commit 后独立触发对账（自动挂载，幂等）——
+    # 事务边界：reconcile 内部自带 commit，必须放在 parse commit 之后独立调用，
+    # 避免半截事务缠绕；失败（花名册未上传的 roster_not_found 是常态路径，
+    # 其他如 xlsx 缺列 400）只留痕不阻断解析——Student.status 保持入库值，
+    # 老师上传花名册后下次解析/手动对账仍会刷新。
+    try:
+        reconcile(db, batch.id)
+    except Exception as exc:  # noqa: BLE001  对账失败不阻断解析主流程
+        logger.warning(
+            "批次 %s 解析后自动对账跳过：%s", batch.id, error_text(exc)
+        )
+
     return {"parsed": len(records), "students": students, "skipped": skipped, "records": by_sid}
 
 

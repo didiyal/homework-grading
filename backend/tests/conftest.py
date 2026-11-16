@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -34,6 +34,15 @@ def client(tmp_path, monkeypatch):
         poolclass=StaticPool,
         future=True,
     )
+
+    # 打开 SQLite 外键强制（默认关闭）：生产 MySQL InnoDB 的 ondelete=CASCADE /
+    # SET NULL 在 DB 层生效，SQLite 必须显式 PRAGMA 才等价（批次删除级联测试依赖）
+    @event.listens_for(engine, "connect")
+    def _enable_sqlite_fk(dbapi_conn, _record):  # pragma: no cover - 简单 pragma
+        cursor = dbapi_conn.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
     TestingSession = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
     Base.metadata.create_all(engine)
 

@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 from fastapi import UploadFile
@@ -120,3 +121,25 @@ def resolve_data_path(rel_path: str | Path) -> Path:
         root = Path(__file__).resolve().parent.parent.parent / root
     p = Path(rel_path)
     return p if p.is_absolute() else root / p
+
+
+def batch_output_dir(batch_id: int | str) -> Path:
+    """某批次的导出目录：{data_dir}/outputs/{batch_id}/（build_excel 的缺省落盘位）。"""
+    root = Path(get_settings().data_dir)
+    if not root.is_absolute():
+        root = Path(__file__).resolve().parent.parent.parent / root
+    return root / "outputs" / str(batch_id)
+
+
+def delete_batch_files(batch_id: int | str) -> None:
+    """删批次时清理其磁盘文件（批次删除端点用）：
+
+    - {data_dir}/uploads/{batch_id}/ 整目录（三材料 + _extracted 解压产物）；
+    - {data_dir}/outputs/{batch_id}/ 整目录（该批次的导出 xlsx）。
+
+    目录不存在静默跳过（幂等：重复删除/从未落盘都不报错）；只动本批次
+    编号子目录，不碰 uploads/outputs 根，误删面最小。
+    """
+    for directory in (batch_upload_dir(batch_id), batch_output_dir(batch_id)):
+        if directory.is_dir():
+            shutil.rmtree(directory, ignore_errors=True)
