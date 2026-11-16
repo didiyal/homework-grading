@@ -21,7 +21,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 class Base(DeclarativeBase):
@@ -82,6 +82,11 @@ class Student(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
+    # ORM 关系：Student ↔ Grade 1:1（grade.student_id 唯一约束）
+    grade: Mapped["Grade | None"] = relationship(
+        "Grade", back_populates="student", uselist=False
+    )
+
 
 class Submission(Base):
     """提交记录：每生解析出的作业文件（同生多份合并取正文最长，留痕 parse_note）。"""
@@ -128,6 +133,11 @@ class Grade(Base):
     error_message: Mapped[str | None] = mapped_column(Text, comment="失败原因（进复核清单）")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+    # ORM 关系（仅对象图导航用，无库结构变化）：结果页/导出/统计都要经 Grade 取学生
+    student: Mapped["Student"] = relationship(
+        "Student", back_populates="grade", lazy="joined"
     )
 
 

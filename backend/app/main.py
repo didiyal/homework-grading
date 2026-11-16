@@ -14,7 +14,7 @@ from app.config import ensure_data_dirs, get_settings
 from app.db import SessionLocal, get_db  # noqa: F401  re-export 兼容旧引用
 from app.errors import AppError  # noqa: F401  re-export 兼容旧引用
 from app.models import Base
-from app.routers import batches, contracts, roster, uploads
+from app.routers import batches, contracts, export, results, roster, uploads
 
 logger = logging.getLogger("grading")
 
@@ -77,8 +77,11 @@ def health() -> dict:
     return {"ok": True, "app": "grading", "version": "0.1.0"}
 
 
-# —— 路由注册：三材料上传 + 批次门闩（Step 1）+ 花名册/对账（Step 2）+ 契约（Step 4）——
+# —— 路由注册：三材料上传 + 批次门闩（Step 1）+ 花名册/对账（Step 2）+ 契约（Step 4）
+#      + 结果/改分（Step 6）+ 导出/统计（Step 7）——
 app.include_router(uploads.router)
 app.include_router(batches.router)
 app.include_router(roster.router)
 app.include_router(contracts.router)
+app.include_router(results.router)
+app.include_router(export.router)
