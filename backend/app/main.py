@@ -54,6 +54,23 @@ async def unhandled_error_handler(_: Request, exc: Exception) -> JSONResponse:
     )
 
 
+@app.on_event("startup")
+def recover_running_batches() -> list[int]:
+    """服务重启恢复（FR-13 中断语义）：把所有 status=running 的批次标 interrupted。
+
+    批改线程是 daemon 线程，随进程死亡；库里的 running 是「死亡运行态」。
+    重启时标 interrupted 后批次可重新发起（start 的 STARTABLE 放行 interrupted）。
+    返回被恢复的批次 id 列表（测试直接调用 = 等价 startup 事件）。
+    """
+    from app.services.grading_runner import recover_interrupted
+
+    try:
+        return recover_interrupted()
+    except Exception:  # noqa: BLE001  库不可达时不阻断启动（后续请求按现有状态处理）
+        logger.exception("启动恢复：running 批次标 interrupted 失败")
+        return []
+
+
 @app.get("/api/health")
 def health() -> dict:
     """健康检查（Step 0 完成标志之一）。"""

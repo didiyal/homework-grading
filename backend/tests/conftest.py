@@ -45,6 +45,11 @@ def client(tmp_path, monkeypatch):
             db.close()
 
     app.dependency_overrides[get_db] = override_get_db
+
+    # startup 恢复（main.recover_running_batches → grading_runner.recover_interrupted）
+    # 用生产 SessionLocal 会连真远程 MySQL——patch 到同一内存库，测试全程不碰远程库
+    monkeypatch.setattr("app.services.grading_runner.SessionLocal", TestingSession)
+
     yield TestClient(app)
 
     app.dependency_overrides.clear()
