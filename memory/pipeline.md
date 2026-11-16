@@ -4,6 +4,8 @@
 
 | id | 任务 | owner | 状态 | 产出落点 | 备注 |
 |---|---|---|---|---|---|
-| P-002 | v0.1.0 development 四份文档 | ZCode | 待用户审阅 | docs/development/v0.1.0/ | architecture 为论文素材源，审后进 Step 0 |
-| P-003 | 服务器 MySQL 盘点清理 | 待派 | 待命 | memory/pitfalls.md 记坑 | Step 0 前独立做 |
-| P-004 | 后端 Step 0~7 全量（骨架/上传/花名册/工具层/LLM/执行循环/改分/导出） | ZCode 指派 | ✅ 完成（152 passed；Step8 E2E 真批改 11 项全通；ARK key 已配） | backend/（8 commits） | #373；修补卡 D-19/D-19a（max_tokens+禁思考，306s→8.5s）；41 份回归留 Step9 或前端后 |
+| P-005 | 后端 P0 修补卡：批次列表/删除/重命名 + parse 后自动对账 | ZCode 指派 | ✅ 完成（agent 实施，PM 验收：166 passed + API 冒烟全通过） | backend/（commit 18896c3） | #389；冒烟覆盖级联删除/重命名清洗/非法 status 400 |
+| P-006 | 前端骨架卡：React18+AntD5 六页全量 | ZCode 指派 | ✅ 完成（agent 实施，PM 验收：build 零报错 + 浏览器六页实测） | frontend/（commit 09fbd1c） | #389；契约 PUT 真 LLM 调用留给 E2E |
+| P-007 | 后端小卡：done 批次 progress 0/0（read_progress 兜底未覆盖 done 态） | 待派 | 待命 | backend/app/services/grading_runner.py:140 | PM 验收发现；stats_report 覆盖进度快照后 done/total 归零 |
+| P-008 | Step9：41 份实测批次回归 | 待派 | 待命 | docs/development/v0.1.0/testing-strategy.md §4 | 需老师真实提交包+花名册；锚点：解析 41/URL 33/仅基础分 8/复核 8 |
+| P-009 | release-checklist 收口（v0.1.0 发布） | 待派 | 待命 | docs/development/v0.1.0/release-checklist.md | 前置：P-007 修复 + E2E 全链路（含契约 PUT 真 LLM） |
