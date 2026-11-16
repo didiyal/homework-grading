@@ -81,7 +81,7 @@ theme={{
 ## 6. 工程结构（Vite 标准最小化）
 
 ```text
-frontend/
+workspace/frontend/        # 2026-11-16 起前后端代码统一在 workspace/ 下
   package.json  vite.config.ts  tsconfig.json
   vite.config.ts 内 dev proxy：'/api' → http://127.0.0.1:8000（生产同域部署免 CORS）
   src/

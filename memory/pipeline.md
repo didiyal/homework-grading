@@ -6,6 +6,6 @@
 |---|---|---|---|---|---|
 | P-005 | 后端 P0 修补卡：批次列表/删除/重命名 + parse 后自动对账 | ZCode 指派 | ✅ 完成（agent 实施，PM 验收：166 passed + API 冒烟全通过） | backend/（commit 18896c3） | #389；冒烟覆盖级联删除/重命名清洗/非法 status 400 |
 | P-006 | 前端骨架卡：React18+AntD5 六页全量 | ZCode 指派 | ✅ 完成（agent 实施，PM 验收：build 零报错 + 浏览器六页实测） | frontend/（commit 09fbd1c） | #389；契约 PUT 真 LLM 调用留给 E2E |
-| P-007 | 后端小卡：done 批次 progress 0/0（read_progress 兜底未覆盖 done 态） | 待派 | 待命 | backend/app/services/grading_runner.py:140 | PM 验收发现；stats_report 覆盖进度快照后 done/total 归零 |
+| P-007 | 后端小卡：done 批次 progress 0/0（read_progress 兜底未覆盖 done 态） | 待派 | 待命 | workspace/backend/app/services/grading_runner.py:140 | PM 验收发现；stats_report 覆盖进度快照后 done/total 归零 |
 | P-008 | Step9：41 份实测批次回归 | 待派 | 待命 | docs/development/v0.1.0/testing-strategy.md §4 | 需老师真实提交包+花名册；锚点：解析 41/URL 33/仅基础分 8/复核 8 |
 | P-009 | release-checklist 收口（v0.1.0 发布） | 待派 | 待命 | docs/development/v0.1.0/release-checklist.md | 前置：P-007 修复 + E2E 全链路（含契约 PUT 真 LLM） |
