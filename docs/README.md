@@ -30,6 +30,7 @@ docs/
 
 ## 当前状态
 
+- 2026-11-16：后端全量实现+真批改 E2E 通过（#373）；后端架构审查通过（P1 批次列表/删除/重命名补卡已拍板）；frontend-design.md 落档（antd 5.29.3 + pro-components 2.8.10，五页映射）。协作态见 `../memory/`。
 - 2026-11-12：development/v0.1.0 四份文档完成（architecture / task-breakdown / testing-strategy / release-checklist）；引擎定 Pydantic AI（D-17）。product 三件套已定稿（FR×23 / AC×18，含 D-16 评审修订）。协作态见 `../memory/`。
 - 2026-11-12：docs 骨架建立（参照 ctgu-models 四层体系 + 毕设扩展 academic/ 与 decision-log）。
 - 仓库参考：`D:\桌面\毕业设计\homework-statistics`（雨课堂接口链路参考，参考后重写）。
@@ -43,6 +44,7 @@ docs/
 ## 开发交付资料
 
 - [架构设计](development/v0.1.0/architecture.md)
+- [前端设计](development/v0.1.0/frontend-design.md)
 - [开发任务拆解](development/v0.1.0/task-breakdown.md)
 - [测试策略](development/v0.1.0/testing-strategy.md)
 - [发布检查清单](development/v0.1.0/release-checklist.md)
