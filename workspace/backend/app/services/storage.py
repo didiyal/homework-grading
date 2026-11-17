@@ -131,6 +131,25 @@ def batch_output_dir(batch_id: int | str) -> Path:
     return root / "outputs" / str(batch_id)
 
 
+def delete_upload_file(rel_path: str | None, *, with_extracted: bool = False) -> None:
+    """删除单个材料文件（单材料删除端点用；与 delete_batch_files 的整目录清理互补）。
+
+    - rel_path 为空（从未上传）或文件已不存在 → 静默跳过（幂等，重复删除不报错）；
+    - with_extracted=True（submissions 用）：连带删同目录 _extracted/ 解压产物
+      （提交包删了解压产物就成了孤儿，一并清）；
+    - 只删具体文件 / 本批次 _extracted 子目录，不碰 uploads 根，误删面最小。
+    """
+    if not rel_path:
+        return
+    p = resolve_data_path(rel_path)
+    if with_extracted:
+        extracted = p.parent / "_extracted"
+        if extracted.is_dir():
+            shutil.rmtree(extracted, ignore_errors=True)
+    if p.is_file():
+        p.unlink(missing_ok=True)
+
+
 def delete_batch_files(batch_id: int | str) -> None:
     """删批次时清理其磁盘文件（批次删除端点用）：
 

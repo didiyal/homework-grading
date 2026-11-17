@@ -164,6 +164,14 @@ export interface UploadResult {
   roster_id?: number
 }
 
+/** 单材料删除响应（DELETE /api/uploads/{batch_id}/{kind}） */
+export interface DeleteMaterialResult {
+  ok: true
+  batch_id: number
+  kind: 'assignment' | 'submissions' | 'roster' | string
+  removed: boolean
+}
+
 /** 名单预览：GET /api/rosters/{id}（FR-05） */
 export interface RosterPreview {
   ok: true
