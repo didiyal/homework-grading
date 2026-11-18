@@ -3,7 +3,7 @@ import type { ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ConfigProvider, App as AntdApp } from 'antd'
 import zhCN from 'antd/locale/zh_CN'
-import { createBrowserRouter, RouterProvider, useParams } from 'react-router-dom'
+import { createBrowserRouter, RouterProvider, useLocation } from 'react-router-dom'
 import { themeConfig } from './theme'
 import App from './App'
 import BatchListPage from './pages/BatchListPage'
@@ -14,16 +14,26 @@ import ResultsPage from './pages/ResultsPage'
 import StatsPage from './pages/StatsPage'
 
 /**
- * 路由参数变化时强制重挂载页面组件（2026-11-17 上传页 bug 修补）：
+ * 路由身份变化时强制重挂载页面组件（2026-11-17 上传页 bug 修补；2026-11-18
+ * key 口径改版）：
  * React Router 对同一路由段的 :id 参数变化复用组件实例（不重挂载），
  * 页面内部状态会残留上一批次/「新建」流程的值（上传页 fileLists/batchId
- * 残留导致三槽全显「已上传」且门闩把材料传进旧批次）。用 key=参数 JSON
- * 让 id 变化必然走全新挂载；五个 :id 页面统一生效，跨批次导航时
+ * 残留导致三槽全显「已上传」且门闩把材料传进旧批次）。用 key=pathname 语义
+ * 让跨批次导航必然走全新挂载；五个 :id 页面统一生效，跨批次导航时
  * ProgressPage 的轮询定时器也随卸载清理。
+ *
+ * key 取「批次身份」而非原始 :id 参数 JSON：/batches/new/* 归一为 'new'，
+ * /batches/<数字>/* 归一为该数字。new 流程内上传页不再 replaceState 换地址
+ * （2026-11-18 连续上传竞态修补），地址保持 /batches/new/upload，key 不变、
+ * 组件不重挂载，AntD Upload 在途状态不被掐断；门闩 navigate 进
+ * /batches/{id}/contract 时才换地址重挂载（此时上传已全部完成，无害）。
  */
 function RoutedPage({ Component }: { Component: ComponentType }) {
-  const params = useParams()
-  return <Component key={JSON.stringify(params)} />
+  const { pathname } = useLocation()
+  // /batches/:id/<step> → id 段；'new' 归一为固定键，数字批次按 id 区分
+  const match = /^\/batches\/([^/]+)\//.exec(pathname)
+  const routeKey = match ? (match[1] === 'new' ? 'new' : match[1]) : pathname
+  return <Component key={routeKey} />
 }
 
 /**

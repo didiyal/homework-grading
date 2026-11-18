@@ -8,11 +8,22 @@
  * 「新建批次」入口（/batches/new/upload）：
  * id=new 时三槽初始为「可传」空态（2026-11-17 修补：此前初始值 undefined 被
  * alreadyBound 口径误判成「已上传」，三槽全灰且门闩残留旧批次 id）；第一份材料
- * 上传不带 batch_id，后端自动建批次（POST /api/uploads/* 可选 batch_id 语义）；
- * 成功后用响应 batch_id replaceUrl 成真实地址，后续上传带 batch_id。
+ * 上传不带 batch_id，后端自动建批次（POST /api/uploads/* 可选 batch_id 语义）。
+ *
+ * 连续上传竞态修补（2026-11-18）：new 流程内**不再 replaceState 改地址**（方案 A1）。
+ * 此前首传成功即把 URL 换成 /batches/{id}/upload，路由层 key=参数 JSON 导致整页
+ * 立即重挂载：后续拖拽落在重挂载后的新实例上，此时 batchId state 仍为 null，
+ * 上传不带 batch_id → 后端「无 batch_id 自动建批」→ 三份材料散落三个批次。
+ * 现改为：
+ * - batchIdRef（useRef）承载「new 流程已建立的批次号」，首传成功写入；
+ * - establishingRef（共享 promise）：后续上传若首传仍在途，await 它排队，
+ *   拿到真实 batch_id 后再发请求——无论用户以什么节奏拖文件，三份必落同一批次；
+ * - 地址栏保持 /batches/new/upload 直到门闩成功 navigate 进契约页（那次
+ *   重挂载无害——上传已全部完成）。
  *
  * id 参数变化（如 /batches/11/upload → /batches/new/upload）：路由层用 key 强制
- * 重挂载（main.tsx RoutedPage），本组件实例天然全新，无状态残留。
+ * 重挂载（main.tsx RoutedPage，key 按 pathname 语义），本组件实例天然全新，
+ * 无状态残留。
  *
  * 已上传槽位（2026-11-17 新增）：extra 区提供「删除」按钮（Popconfirm 二次确认），
  * 调 DELETE /api/uploads/{batch_id}/{kind} 清后端材料，成功后 loadBatch 刷新槽位
@@ -124,6 +135,20 @@ export default function UploadPage() {
   // 用 ref 记录初始加载，避免 effect 依赖 batchId 重复拉详情
   const initializedRef = useRef(false)
 
+  // —— new 流程连续上传竞态修补（2026-11-18）——
+  // batchIdRef：「new 流程已建立的批次号」权威值（state 异步延迟不影响读）。
+  // 首传成功立即写 ref；门闩/后续上传都读它，不等 React state 提交。
+  const batchIdRef = useRef<number | null>(isNew ? null : Number(id) || null)
+  // uploadChainRef：本页所有上传的串行执行链（promise 链）。new 流程首传建批、
+  // 后续上传带 ref 里的批次号——按派发顺序一个接一个跑（JS 单线程，同步
+  // dispatch 顺序即排队顺序）。串行化同时消灭两个竞态：
+  // 1. 毫秒级连拖多份 → 后端「无 batch_id 自动建批」拆散进多个批次（本卡根因）；
+  // 2. 多份同时写同一批次行 → MySQL 死锁 1213（2026-11-18 浏览器实测抓到：
+  //    排队者被共享 promise 同时唤醒并发 UPDATE batches）。
+  // 链上前一步失败不影响后一步执行（then(fn, fn)），失败者不带批次号重走
+  // 建批路径或正常报错透出。
+  const uploadChainRef = useRef<Promise<unknown>>(Promise.resolve())
+
   const loadBatch = useCallback(
     async (bid: number) => {
       setLoading(true)
@@ -195,15 +220,21 @@ export default function UploadPage() {
 
   const doUpload = useCallback(
     async (slot: Slot, file: File) => {
-      const targetBatchId = isNew ? undefined : (batchId ?? undefined)
+      // new 流程：batchIdRef 有值（批次已建立）→ 直接带批次号；无值 → 本次
+      // 上传即「建批请求」，不带 batch_id 让后端自动建批。上传全部经
+      // customRequest 的串行链排队执行，前后有序，绝无并发散批。
+      const targetBatchId = isNew
+        ? (batchIdRef.current ?? undefined)
+        : (batchId ?? undefined)
       try {
         const data = await upload<UploadResult>(slot.endpoint, file, targetBatchId)
-        // 新建流程：首传拿到真实 batch_id，replaceUrl 把 /batches/new/upload
-        // 换成 /batches/{id}/upload——组件实例复用，只更新内部 state
-        if (isNew && data.batch_id && batchId === null) {
+        // new 流程首传成功：把真实 batch_id 写进 ref（权威值）。不 replaceState
+        // 换地址——方案 A1，地址栏保持 /batches/new/upload 直到门闩 navigate
+        // 进契约页（那次重挂载无害），避免路由 key 变化掐断在途上传。
+        if (isNew && batchIdRef.current === null && data.batch_id) {
+          batchIdRef.current = data.batch_id
           setBatchId(data.batch_id)
           setBatchName(`未命名批次-${slot.label}`)
-          window.history.replaceState(null, '', `/batches/${data.batch_id}/upload`)
         }
         if (slot.key === 'roster' && data.roster_id) {
           message.success(`花名册已上传（名单 ID ${data.roster_id}）`)
@@ -213,6 +244,7 @@ export default function UploadPage() {
       } catch (err) {
         // 415 格式 / 413 大小 / 404 批次不存在 → 统一中文透出
         message.error(err instanceof Error ? err.message : `${slot.label}上传失败`)
+        throw err
       }
     },
     [batchId, isNew, message],
@@ -290,9 +322,20 @@ export default function UploadPage() {
             return true
           }}
           customRequest={async ({ file, onSuccess, onError }) => {
+            // 串行链排队（2026-11-18 竞态修补核心）：把本次上传挂到
+            // uploadChainRef 链尾，等链上前面所有上传完成（成功或失败）才轮
+            // 到自己。无论用户以什么节奏拖文件（毫秒级连发也算），new 流程
+            // 首传建批写入 batchIdRef 后，后续上传必然拿到同一批次号；同时
+            // 后端不再并发 UPDATE 同一批次行（消灭 MySQL 死锁 1213）。
+            const run = async () => {
+              await doUpload(slot, file as File)
+            }
+            // then(fn, fn)：前一步失败也继续跑自己，不吞错误（错误在 doUpload
+            // 内已 message 透出，这里 catch 保持链不断）
+            uploadChainRef.current = uploadChainRef.current.then(run, run)
             setUploading((prev) => ({ ...prev, [slot.key]: true }))
             try {
-              await doUpload(slot, file as File)
+              await uploadChainRef.current
               onSuccess?.({})
             } catch (err) {
               onError?.(err instanceof Error ? err : new Error('上传失败'))
@@ -356,15 +399,22 @@ export default function UploadPage() {
           disabled={!allReady || anyUploading || anyDeleting}
           loading={confirming}
           onClick={async () => {
-            if (!batchId) {
+            // 门闩读 ref（2026-11-18 修补）：batchIdRef 是「已建立批次号」的
+            // 权威值——首传成功即写入，不等 React state 异步提交；排队中的
+            // 共享 promise 已在上传按钮层拦住（anyUploading 锁门闩），走到
+            // 这里必然所有上传都已落批次。null → 用户没传过材料。
+            const establishedBatchId = batchIdRef.current ?? batchId
+            if (!establishedBatchId) {
               message.warning('请先上传材料')
               return
             }
             setConfirming(true)
             try {
               // POST /api/batches 门闩：后端再校验一次三材料路径齐备（缺哪项报哪项）
-              await post<CreateBatchResult>('/api/batches', { batch_id: batchId })
-              navigate(`/batches/${batchId}/contract`)
+              await post<CreateBatchResult>('/api/batches', {
+                batch_id: establishedBatchId,
+              })
+              navigate(`/batches/${establishedBatchId}/contract`)
             } catch (err) {
               message.error(err instanceof Error ? err.message : '进入契约配置失败')
             } finally {
