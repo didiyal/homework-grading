@@ -12,13 +12,17 @@
  * GET 回显已存契约；confirmed_by_teacher=true 显示已确认态。
  * 编程类提示（FR-10）：仓库核查固定不联网模式，界面明确说明。
  *
- * StepsForm 机制说明（读 pro-form 源码确认）：
- * - 每个 children 元素的 props 会注入内部 StepForm；元素自带 onFinish（返回 true）
- *   时校验通过 → 调它 → true 则进下一步。因此第 1 步元素显式传 onFinish=PUT 门闩；
- * - 最后一步不传 per-step onFinish → 总 onFinish 接收 merge 后的全表单值（含 ack）。
+ * StepsForm 机制说明（2026-11-18 读 pro-form 源码 + 运行时异常栈实证）：
+ * - children 每步**必须**是 <StepsForm.StepForm>（pro-form 在 StepsFormWarp.StepForm
+ *   静态属性导出）：只有它内部渲染 BaseForm、把 formRef 注册进 formArrayRef、
+ *   消费 StepFormProvide。此前自定义 Step1Form（div 透传壳）不是 BaseForm：
+ *   submit() 时 formArrayRef.current[0] 为 undefined → TypeError 被 submitter
+ *   onClick 的 void 吞掉 → 「点击没反应、PUT 不发」（用户实测 bug 根因）；
+ * - 每步元素 props（含 onFinish）经 StepFormProvide 注入 StepForm，校验通过
+ *   → onFinish 返回 true → next() 进下一步；
+ * - 最后一步不传 per-step onFinish → 总 onFinish 接收全表单值（含 ack）。
  */
 import { useEffect, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
 import {
   App as AntdApp,
   Alert,
@@ -68,21 +72,10 @@ function overrideTag(ov: DimensionOverride) {
 }
 
 /**
- * 第 1 步容器：StepsForm 会把 children 元素的 props 注入内部 StepForm，
- * 元素带 onFinish（返回 true）时校验通过 → 调它 → true 进下一步。
- * div 原生无 onFinish prop（TS 报错），故包一层透传组件让类型成立。
+ * （2026-11-18 已废弃）原自定义 Step1Form div 透传壳——StepsForm 的 children
+ * 必须是 StepsForm.StepForm（见文件头机制说明），div 壳无 BaseForm 实例导致
+ * submit 链 TypeError 被吞。三步均已改用 StepsForm.StepForm。
  */
-interface Step1FormProps {
-  onFinish: (values: Partial<ContractFormValues>) => Promise<boolean>
-  style?: CSSProperties
-  children?: ReactNode
-}
-
-function Step1Form({ style, children }: Step1FormProps) {
-  return (
-    <div style={style}>{children}</div>
-  )
-}
 
 export default function ContractPage() {
   const { id = '' } = useParams()
@@ -257,8 +250,11 @@ export default function ContractPage() {
           },
         }}
       >
-        {/* —— 第 1 步：表单。元素 onFinish = PUT 门闩，true 才进第 2 步 —— */}
-        <Step1Form onFinish={(values) => runMerge(values)} style={{ maxWidth: 640 }}>
+        {/* —— 第 1 步：表单（StepsForm.StepForm = BaseForm 宿主，见文件头说明） —— */}
+        <StepsForm.StepForm
+          onFinish={(values) => runMerge(values as Partial<ContractFormValues>)}
+          style={{ maxWidth: 640 }}
+        >
           <ProFormRadio.Group
             name="assignment_type"
             label="作业性质"
@@ -308,10 +304,11 @@ export default function ContractPage() {
             initialValue={contract?.extra_requirements ?? ''}
             fieldProps={{ rows: 4 }}
           />
-        </Step1Form>
+        </StepsForm.StepForm>
 
-        {/* —— 第 2 步：合并契约预览（merged 来自第 1 步 PUT 响应） —— */}
-        <div style={{ maxWidth: 760 }}>
+        {/* —— 第 2 步：合并契约预览（merged 来自第 1 步 PUT 响应）——
+            同样必须是 StepsForm.StepForm（formArrayRef[1] 注册依赖它）—— */}
+        <StepsForm.StepForm style={{ maxWidth: 760 }}>
           <Alert
             type="info"
             showIcon
@@ -379,10 +376,10 @@ export default function ContractPage() {
               尚未生成合并契约，请回到上一步点击「生成合并契约」。
             </Typography.Text>
           )}
-        </div>
+        </StepsForm.StepForm>
 
-        {/* —— 第 3 步：确认门（不勾不跳步；总 onFinish 里再叠 Modal.confirm） —— */}
-        <div style={{ maxWidth: 640 }}>
+        {/* —— 第 3 步：确认门（不勾不跳步；总 onFinish 里再叠 Modal.confirm）—— */}
+        <StepsForm.StepForm style={{ maxWidth: 640 }}>
           <Alert
             type="warning"
             showIcon
@@ -402,7 +399,7 @@ export default function ContractPage() {
           >
             我已核对全部条款
           </ProFormCheckbox>
-        </div>
+        </StepsForm.StepForm>
       </StepsForm>
     </PageContainer>
   )
