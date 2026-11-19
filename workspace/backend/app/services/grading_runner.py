@@ -131,16 +131,27 @@ def read_progress(db: Session, batch_id: int) -> dict:
 
     返回 {status, done, total, current_sid, failures}；BatchStat.snapshot 缺行时按
     total=students 数兜底（未开批也能给出轮询结构）。
+
+    done 态兜底（2026-11-19，P-007）：批改完成后 stats_report 用统计快照**覆盖**
+    BatchStat 同一行（1 批次 1 份最新快照设计），进度字段 done/total 随之归零——
+    老师回看已完成批次时进度页显示「0/0」且已批名单为空。兜底：done 态且无进度
+    计数时，total 取该批 Student 数、done 取「done+failed 之外的已完成评分数」
+    （即 total - missing；failures 由前端单独渲染）。
     """
     batch = db.get(Batch, batch_id)
     if batch is None:
         raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
 
     progress = _load_progress(db, batch_id)
-    if progress["total"] == 0 and batch.status in ("pending", "interrupted"):
-        progress["total"] = len(
-            db.execute(select(Student.id).where(Student.batch_id == batch_id)).all()
-        )
+    student_count = len(
+        db.execute(select(Student.id).where(Student.batch_id == batch_id)).all()
+    )
+    if progress["total"] == 0 and batch.status in ("pending", "interrupted", "done"):
+        progress["total"] = student_count
+    if batch.status == "done" and not progress.get("done"):
+        # 统计快照覆盖后的 done 回填：有 Submission 的学生即已批（失败行也在内，
+        # 前端按 failures 明细拆分展示）。回看语义 = 整批已完成。
+        progress["done"] = student_count
 
     return {
         "status": batch.status,

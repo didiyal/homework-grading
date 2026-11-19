@@ -63,12 +63,15 @@ def build_stats(batch_id: int, db: Session) -> dict:
     for s in scores:
         score_dist[_band_of(s)] += 1
 
-    # 异常分类计数：按 doc_status 分组（仅计非正常判定的行；failed 行单列一类）
+    # 异常分类计数（2026-11-19 修正口径）：按 doc_status 分组，但仅计**真正异常**的行
+    # ——判据统一为 base_only（score_one 兜底：doc_status 非正常 ⇒ base_only=True）。
+    # 旧写法 doc_status != "正常" 永真（正常态是语义名「报告+仓库(未核验)」等），
+    # 曾把正常行也计进异常分布（用户实测「全员显示异常」bug 的数据侧同型坑）。
     abnormal_by_status: dict[str, int] = {}
     for g in grades:
         if g.status == GRADE_FAILED:
             abnormal_by_status["批改失败"] = abnormal_by_status.get("批改失败", 0) + 1
-        elif g.doc_status and g.doc_status != "正常":
+        elif g.base_only and g.doc_status:
             abnormal_by_status[g.doc_status] = abnormal_by_status.get(g.doc_status, 0) + 1
 
     pending_review = sum(1 for g in grades if need_review(g))

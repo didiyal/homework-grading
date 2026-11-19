@@ -47,7 +47,11 @@ function gradeTag(row: ResultRow) {
     row.machine_score !== row.final_score
   )
     return <Tag color="blue">已人工改分</Tag>
-  if (row.abnormal_notes.length > 0 || (row.doc_status && row.doc_status !== '正常'))
+  // 异常判定（2026-11-19 修正）：以 base_only 为权威标记——score_one 代码侧兜底
+  // 保证 doc_status 非正常 ⇒ base_only=True；abnormal_notes（解析备注/判定留痕）
+  // 非空也计异常。不用 doc_status !== '正常' 判——后端正常态是语义名
+  // （报告+仓库(未核验)/有报告 等），与字面 '正常' 永不相等，曾致全员误标「异常」。
+  if (row.base_only || row.abnormal_notes.length > 0)
     return <Tag color="orange">异常</Tag>
   if (row.status === 'done') return <Tag color="success">正常</Tag>
   return <Tag>{row.status}</Tag>
