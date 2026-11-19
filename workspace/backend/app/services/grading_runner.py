@@ -29,8 +29,11 @@ from app.models import Batch, Student
 
 logger = logging.getLogger("grading.runner")
 
-# 可发起批改的状态（FR-13：interrupted 批次可重新发起）
-STARTABLE = ("pending", "interrupted")
+# 可发起批改的状态（FR-13：interrupted 批次可重新发起；2026-11-19 done 加入——
+# 用户拍板重批语义：解析修复/契约调整后全量重跑。run_batch_plan 入口先清本批
+# 旧 Grade 再全量重批（幂等），重批安全；改分留痕 GradeRevision 随 Grade 级联清空，
+# 重批会覆盖人工分——前端按钮以 Modal.confirm 明确提示）
+STARTABLE = ("pending", "interrupted", "done")
 
 # 进程内运行中的批次（batch_id → Thread）：防同进程双开；重启后自然清空
 _ACTIVE: dict[int, threading.Thread] = {}

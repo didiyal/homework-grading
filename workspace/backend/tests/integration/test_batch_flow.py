@@ -274,9 +274,11 @@ class TestBatchFlow:
         finally:
             db.close()
 
-        # start 再触发 → 409（已完成批次不可重开，v0.1 全量重跑语义待人工复核后处理）
+        # start 再触发 → 200（2026-11-19 用户拍板：done 加入 STARTABLE=重批语义，
+        # 全量重跑覆盖旧结果；解析修复/契约调整后重批是合法路径。原「不可重开」
+        # 断言随语义变更废除——重批会清 Grade/改分留痕，前端按钮 Modal 已警示）
         resp = client.post(f"/api/batches/{batch_id}/start")
-        assert resp.status_code == 409
+        assert resp.status_code == 200
 
     def test_progress_visible_before_start(self, flow):
         """未开批：progress 返回 pending + total 兜底为在库学生数（FR-11 轮询可先行接入）。"""

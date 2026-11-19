@@ -131,9 +131,12 @@ export default function ProgressPage() {
   /** 发起批改：Modal.confirm → POST start → 开始轮询 */
   const handleStart = () => {
     modal.confirm({
-      title: '发起批改？',
-      content: '将对全部学生逐个调用大模型评分，耗时与人数相关；批改中不可删除批次。',
-      okText: '开始批改',
+      title: status === 'done' ? '重新批改（全量重跑）？' : '发起批改？',
+      content:
+        status === 'done'
+          ? '将清空现有全部评分（含人工改分记录）并逐个重新调用大模型评分，耗时与人数相关；批改中不可删除批次。'
+          : '将对全部学生逐个调用大模型评分，耗时与人数相关；批改中不可删除批次。',
+      okText: status === 'done' ? '重新批改' : '开始批改',
       cancelText: '取消',
       onOk: async () => {
         setStarting(true)
@@ -275,9 +278,18 @@ export default function ProgressPage() {
                 {isRunning ? (
                   <Tag color="processing">批改进行中（每 2 秒自动刷新）</Tag>
                 ) : null}
-                {!isRunning && !isDone ? (
-                  <Button type="primary" loading={starting} onClick={handleStart}>
-                    {status === 'interrupted' ? '继续批改（重新发起）' : '开始批改'}
+                {!isRunning ? (
+                  <Button
+                    type="primary"
+                    loading={starting}
+                    onClick={handleStart}
+                    danger={isDone}
+                  >
+                    {status === 'interrupted'
+                      ? '继续批改（重新发起）'
+                      : isDone
+                        ? '重新批改（全量重跑，覆盖现有结果）'
+                        : '开始批改'}
                   </Button>
                 ) : null}
                 <Button icon={<ReloadOutlined />} onClick={() => void pollOnce()}>
