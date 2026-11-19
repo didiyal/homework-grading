@@ -4,6 +4,7 @@
 
 ## 活跃坑点
 
+- **2026-11-19 / 用户复核周子皓案例 / docx 超链接目标 URL 必须双路提取**：学生把仓库地址写成 Word 超链接时，老式 HYPERLINK 字段（instrText）与新式 rels 外链的目标 URL 均不在可见文本中——python-docx p.text 与 markitdown 都只拼显示文本 ⇒ urls=[] ⇒ 误判「有报告·无仓库」封顶。配方：build_record 对 docx 追加 _extract_docx_links（instrText HYPERLINK 正则 + rels Target External 双保险）拼「链接: url」行，URL_RE 自然提取；后续接 pdf/odt 等格式时同思路。
 - **2026-11-19 / 用户实测 / doc_status 正常态是语义名，禁止与字面「正常」比较**：前端异常判定与后端 stats 异常分类曾用 `doc_status !== '正常'`——但后端正常态返回「报告+仓库(未核验)/有报告」等语义名，永不相等 ⇒ 全员误标异常/异常分布吞掉正常行。配方：异常判定统一以 **base_only**（score_one 代码侧兜底权威标记）为准；doc_status 仅作展示列。
 - **2026-11-19 / 用户实测 / pro-form StepsForm children 必须是 StepsForm.StepForm**：自定义 div 透传壳不是 BaseForm——formArrayRef 无注册实例，submit() 抛 TypeError 且被 submitter onClick 的 `void` 吞掉 ⇒ 点击无反应无报错。配方：每步 `<StepsForm.StepForm>`；pro-form 在 StepsFormWarp.StepForm 静态属性导出（源码 index.js L423）。另：IAB 浏览器实测绕过 AntD Upload 真实拖拽路径（fiber 直调 uploadFiles），UI 回显类改动验收必须含真实用户路径。
 - **2026-11-19 / agent 实测 / new 流程连续上传必须串行化**：首传成功即 replaceState 换地址 → RoutedPage key 变化重挂载 → 在途上传被掐断、batchId=null 各自建批（76 份材料散落 3 批次事故）。配方：batchIdRef 承载批次号 + 上传串行链（promise 链 then(fn,fn)）+ 地址保持 new 直到门闩 navigate；串行化同时消灭并发 UPDATE 同批次行的 MySQL 死锁 1213。
