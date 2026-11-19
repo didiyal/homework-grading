@@ -143,8 +143,16 @@ export function upload<T>(path: string, file: File, batchId?: number): Promise<T
  * 二进制下载（GET .../export.xlsx）：blob → ObjectURL → a[download] 触发保存。
  * 不装 file-saver，手动 URL.createObjectURL（任务约定）；响应若为 JSON
  * 说明后端报错（如批次无成绩），按统一错误口径抛出。
+ *
+ * filename 解析（2026-11-19 增强）：preferDisposition=true 时优先从响应头
+ * Content-Disposition 的 filename*=UTF-8''… 取后端名（如提交作业原文件名，
+ * 含中文与原始扩展名）；解析失败退回调用方传入的 filename。
  */
-export async function downloadFile(path: string, filename: string): Promise<void> {
+export async function downloadFile(
+  path: string,
+  filename: string,
+  preferDisposition = false,
+): Promise<void> {
   let resp: Response
   try {
     resp = await fetch(path)
@@ -167,10 +175,24 @@ export async function downloadFile(path: string, filename: string): Promise<void
     throw new ApiError('http_error', `导出失败（HTTP ${resp.status}）`, resp.status)
   }
 
+  // RFC 5987 filename*=UTF-8''<pct-encoded> 解析（后端 export/submission 两个端点同口径）
+  let finalName = filename
+  if (preferDisposition) {
+    const cd = resp.headers.get('Content-Disposition') ?? ''
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i)
+    if (m) {
+      try {
+        finalName = decodeURIComponent(m[1])
+      } catch {
+        // 编码异常退回调用方文件名
+      }
+    }
+  }
+
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename
+  a.download = finalName
   document.body.appendChild(a)
   a.click()
   a.remove()

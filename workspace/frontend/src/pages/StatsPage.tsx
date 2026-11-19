@@ -15,7 +15,7 @@ import { PageContainer, ProCard } from '@ant-design/pro-components'
 import { useParams } from 'react-router-dom'
 import StepBar from '../components/StepBar'
 import { downloadFile, get } from '../api/client'
-import type { Stats } from '../api/types'
+import type { BatchDetail, Stats } from '../api/types'
 
 export default function StatsPage() {
   const { id = '' } = useParams()
@@ -24,6 +24,19 @@ export default function StatsPage() {
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+
+  // 批次状态（StepBar done 全步可点判定用；拉取失败不影响主流程）
+  const [batchStatus, setBatchStatus] = useState<string | null>(null)
+  useEffect(() => {
+    void (async () => {
+      try {
+        const data = await get<BatchDetail>(`/api/batches/${id}`)
+        setBatchStatus(data.status)
+      } catch {
+        // 忽略：StepBar 退化为仅前序可点
+      }
+    })()
+  }, [id])
 
   const loadStats = useCallback(async () => {
     setLoading(true)
@@ -129,7 +142,7 @@ export default function StatsPage() {
         ],
       }}
     >
-      <StepBar batchId={id} current="stats" />
+      <StepBar batchId={id} current="stats" status={batchStatus} />
 
       {loading ? (
         // 指标卡 loading 骨架（§4）

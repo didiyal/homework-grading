@@ -201,21 +201,24 @@ export default function UploadPage() {
     [batchId, loadBatch, message],
   )
 
-  // 三材料是否齐备：每个槽位「已有（undefined）或本地已选文件」
+  // 三材料是否齐备：每个槽位「已有（undefined）或本地有已完成的文件」
+  // （2026-11-18 收紧：status=done 才算数——受控回显现在保留 uploading 条目，
+  // 若只看 length>0，上传中的文件会让门闩提前亮起，onError 后更会误判齐备）
   const allReady = useMemo(
     () =>
       SLOTS.every((s) => {
         const fl = fileLists[s.key]
-        return fl === undefined || fl.length > 0
+        return fl === undefined || fl.some((f) => f.status === 'done')
       }),
     [fileLists],
   )
   const anyUploading = Object.values(uploading).some(Boolean)
   const anyDeleting = Object.values(deleting).some(Boolean)
-  // 缺哪些材料（按钮 disabled 提示文案，FR-04「提示缺哪项」）
+  // 缺哪些材料（按钮 disabled 提示文案，FR-04「提示缺哪项」；与 allReady 同口径
+  // —— uploading/error 条目不算已有，仍计「缺」）
   const missingLabels = SLOTS.filter((s) => {
     const fl = fileLists[s.key]
-    return fl !== undefined && fl.length === 0
+    return fl !== undefined && !fl.some((f) => f.status === 'done')
   }).map((s) => s.label)
 
   const doUpload = useCallback(
@@ -344,11 +347,13 @@ export default function UploadPage() {
             }
           }}
           onChange={({ fileList: nfl }: UploadChangeParam<UploadFile>) => {
-            // 受控回显：成功/删除同步进 state（status=done 才算齐备）
-            const doneList = nfl.filter(
-              (f: UploadFile) => f.status === 'done' || f.status === undefined,
-            )
-            setFileLists((prev) => ({ ...prev, [slot.key]: doneList }))
+            // 受控回显：原样同步（2026-11-18 修补——此前过滤 status=uploading
+            // 会把 AntD 拖入即建的「上传中」条目受控清空，onSuccess 后条目已
+            // 不存在，槽位永远空白=用户「拖了没反应」的根因）。保留全状态：
+            // 上传中显示文件名，done 后齐备判定生效（allReady 看 length>0）。
+            // removed 状态条目仍需剔除（本地移除动作）。
+            const visibleList = nfl.filter((f: UploadFile) => f.status !== 'removed')
+            setFileLists((prev) => ({ ...prev, [slot.key]: visibleList }))
           }}
         >
           <p className="ant-upload-drag-icon">
@@ -372,7 +377,7 @@ export default function UploadPage() {
   if (loadError) {
     return (
       <PageContainer header={{ title: '上传材料' }}>
-        <StepBar batchId={isNew ? 'new' : id} current="upload" />
+        <StepBar batchId={isNew ? 'new' : id} current="upload" status={batchStatus} />
         <Typography.Paragraph type="danger">{loadError}</Typography.Paragraph>
         <Button onClick={() => batchId && void loadBatch(batchId)}>重试</Button>
       </PageContainer>
@@ -386,7 +391,7 @@ export default function UploadPage() {
         subTitle: '上传三项材料后进入契约配置',
       }}
     >
-      <StepBar batchId={isNew ? 'new' : (batchId ?? id)} current="upload" />
+      <StepBar batchId={isNew ? 'new' : (batchId ?? id)} current="upload" status={batchStatus} />
       <ProCard gutter={16} style={{ background: 'transparent' }}>
         {SLOTS.map(renderSlot)}
       </ProCard>

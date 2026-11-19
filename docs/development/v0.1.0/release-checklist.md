@@ -8,6 +8,8 @@
 - [ ] MySQL 连接通，Alembic 迁移升级到 head；回滚演练（ downgrade -1 ）通过
 - [ ] LLM key 经环境变量注入（未硬编码、未入库）；GLM 端点连通冒烟通过
 - [ ] `data/uploads` `data/outputs` 目录可写，磁盘余量足够一个批次（≥1GB）
+- [ ] **uvicorn `--workers 1` 硬约束**（2026-11-16 审查 P2#4）：`_ACTIVE` 进程内防双开 + daemon 线程模型——多 worker 会双开批改线程，必须写入部署文档
+- [ ] 零鉴权 + CORS `allow_origins=["*"]` 仅限内网试用（2026-11-16 审查 P2#5）：部署文档注明「不得公网裸奔」，v0.2 加 token 门
 
 ## 功能验收（AC 全量）
 

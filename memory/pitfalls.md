@@ -4,6 +4,11 @@
 
 ## 活跃坑点
 
+- **2026-11-19 / 用户实测 / doc_status 正常态是语义名，禁止与字面「正常」比较**：前端异常判定与后端 stats 异常分类曾用 `doc_status !== '正常'`——但后端正常态返回「报告+仓库(未核验)/有报告」等语义名，永不相等 ⇒ 全员误标异常/异常分布吞掉正常行。配方：异常判定统一以 **base_only**（score_one 代码侧兜底权威标记）为准；doc_status 仅作展示列。
+- **2026-11-19 / 用户实测 / pro-form StepsForm children 必须是 StepsForm.StepForm**：自定义 div 透传壳不是 BaseForm——formArrayRef 无注册实例，submit() 抛 TypeError 且被 submitter onClick 的 `void` 吞掉 ⇒ 点击无反应无报错。配方：每步 `<StepsForm.StepForm>`；pro-form 在 StepsFormWarp.StepForm 静态属性导出（源码 index.js L423）。另：IAB 浏览器实测绕过 AntD Upload 真实拖拽路径（fiber 直调 uploadFiles），UI 回显类改动验收必须含真实用户路径。
+- **2026-11-19 / agent 实测 / new 流程连续上传必须串行化**：首传成功即 replaceState 换地址 → RoutedPage key 变化重挂载 → 在途上传被掐断、batchId=null 各自建批（76 份材料散落 3 批次事故）。配方：batchIdRef 承载批次号 + 上传串行链（promise 链 then(fn,fn)）+ 地址保持 new 直到门闩 navigate；串行化同时消灭并发 UPDATE 同批次行的 MySQL 死锁 1213。
+- **2026-11-19 / PM 验收 / 受控 fileList 过滤 uploading 条目=拖拽假成功**：onChange 里过滤 `status==='uploading'` 会把 AntD 拖入即建的上传中条目受控清空，onSuccess 后条目已不存在 ⇒ 槽位永远空白（后端实际 200）。配方：受控回显保留全状态（仅剔 removed）；门闩齐备判定收紧为 `status==='done'` 才算数。
+- **2026-11-19 / agent 交付 / SQLite 测试库默认关外键**：级联删除测试会假通过——conftest 必须 `PRAGMA foreign_keys=ON` 对齐生产 InnoDB（ondelete=CASCADE/SET NULL 才真实生效）。
 - **2026-11-12 / skill BOUNDARY-ISSUES #20（41 份批次实测事故）/ 仓库核查模式必须显式传递**：联网核查参数误传（require_repo=True 而非『不联网』）导致全员误判「仓库不可达」封顶基础分。影响：批改引擎的核查模式参数设计必须显式枚举（联网/不联网/报告类），不用布尔隐含；测试需覆盖此误用。
 - **2026-11-12 / skill BOUNDARY-ISSUES #21 / 多 Python 共存依赖漂移**：本机多解释器依赖不一致，prereq 检查输出 `USE_PYTHON=<路径>` 后必须全程使用该解释器。影响：产品部署用 venv/requirements 锁定，杜绝系统级多解释器歧义。
 - **2026-11-12 / skill 脚本实践 / 中文 Windows 子进程字节安全**：subprocess 捕获 bytes 后需 utf-8/replace 解码，默认 GBK 会崩。影响：后端所有子进程调用（git、解析器）统一字节安全封装。

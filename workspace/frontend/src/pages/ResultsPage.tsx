@@ -36,7 +36,7 @@ import { useParams } from 'react-router-dom'
 import './ResultsPage.css'
 import StepBar from '../components/StepBar'
 import { downloadFile, get, patch } from '../api/client'
-import type { ResultRow, ReviewItem, Stats } from '../api/types'
+import type { BatchDetail, ResultRow, ReviewItem, Stats } from '../api/types'
 
 /** 结果行状态 → 四色 Tag（§4：正常绿/异常橙/失败红/已人工改分蓝） */
 function gradeTag(row: ResultRow) {
@@ -74,6 +74,19 @@ export default function ResultsPage() {
   const [review, setReview] = useState<ReviewItem[] | null>(null)
   const [reviewLoading, setReviewLoading] = useState(false)
   const [activeTab, setActiveTab] = useState('results')
+
+  // 批次状态（StepBar done 全步可点判定用；拉取失败不影响主流程）
+  const [batchStatus, setBatchStatus] = useState<string | null>(null)
+  useEffect(() => {
+    void (async () => {
+      try {
+        const data = await get<BatchDetail>(`/api/batches/${id}`)
+        setBatchStatus(data.status)
+      } catch {
+        // 忽略：StepBar 退化为仅前序可点
+      }
+    })()
+  }, [id])
 
   // 改分 ModalForm 当前编辑行（null=关闭）
   const [editing, setEditing] = useState<ResultRow | null>(null)
@@ -228,6 +241,26 @@ export default function ResultsPage() {
             <EditOutlined /> 改分
           </a>
         ),
+        // 下载作业原文件（2026-11-19 用户反馈：复核时需对照原作业；
+        // preferDisposition=true 用后端 Content-Disposition 的雨课堂原文件名；
+        // 404 submission_file_missing 交由 message 透出——见 downloadFile catch）
+        <a
+          key="download"
+          onClick={async () => {
+            try {
+              await downloadFile(
+                `/api/grades/${r.grade_id}/submission-file`,
+                `${r.sid}-${r.name}`,
+                true,
+              )
+              message.success('作业文件已开始下载')
+            } catch (err) {
+              message.error(err instanceof Error ? err.message : '下载失败')
+            }
+          }}
+        >
+          <DownloadOutlined /> 下载作业
+        </a>,
       ],
     },
   ]
@@ -293,7 +326,7 @@ export default function ResultsPage() {
         ],
       }}
     >
-      <StepBar batchId={id} current="results" />
+      <StepBar batchId={id} current="results" status={batchStatus} />
 
       {/* 顶部 Statistic 快照（复用 GET stats：max/min/avg/待复核） */}
       <ProCard style={{ marginBottom: 16 }}>

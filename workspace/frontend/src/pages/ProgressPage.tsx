@@ -234,7 +234,7 @@ export default function ProgressPage() {
 
   return (
     <PageContainer header={{ title: '批改进度' }}>
-      <StepBar batchId={id} current="progress" />
+      <StepBar batchId={id} current="progress" status={progress?.status ?? null} />
 
       {/* 403 契约未确认引导（AC：异常路径可见） */}
       {needContract ? (

@@ -45,7 +45,7 @@ import {
 import { useNavigate, useParams } from 'react-router-dom'
 import StepBar from '../components/StepBar'
 import { get, post, put } from '../api/client'
-import type { Contract, DimensionOverride } from '../api/types'
+import type { BatchDetail, Contract, DimensionOverride } from '../api/types'
 
 /** 契约表单值（三步合并后的总表单值） */
 interface ContractFormValues {
@@ -96,6 +96,19 @@ export default function ContractPage() {
   const [current, setCurrent] = useState(0)
   // stepsRef 不需要：submitter.render 已给 step
 
+  // 批次状态（StepBar done 全步可点判定用；拉取失败不影响主流程）
+  const [batchStatus, setBatchStatus] = useState<string | null>(null)
+  useEffect(() => {
+    void (async () => {
+      try {
+        const data = await get<BatchDetail>(`/api/batches/${id}`)
+        setBatchStatus(data.status)
+      } catch {
+        // 忽略：StepBar 退化为仅前序可点
+      }
+    })()
+  }, [id])
+
   useEffect(() => {
     let cancelled = false
     void (async () => {
@@ -125,7 +138,7 @@ export default function ContractPage() {
   if (loadError) {
     return (
       <PageContainer header={{ title: '契约配置' }}>
-        <StepBar batchId={id} current="contract" />
+        <StepBar batchId={id} current="contract" status={batchStatus} />
         <Typography.Paragraph type="danger">{loadError}</Typography.Paragraph>
         <Button onClick={() => window.location.reload()}>重试</Button>
       </PageContainer>
@@ -136,7 +149,7 @@ export default function ContractPage() {
   if (confirmed && !merged) {
     return (
       <PageContainer header={{ title: '契约配置' }}>
-        <StepBar batchId={id} current="contract" />
+        <StepBar batchId={id} current="contract" status={batchStatus} />
         <Result
           status="success"
           title="契约已确认"
@@ -182,7 +195,7 @@ export default function ContractPage() {
 
   return (
     <PageContainer header={{ title: '契约配置' }}>
-      <StepBar batchId={id} current="contract" />
+      <StepBar batchId={id} current="contract" status={batchStatus} />
 
       {contract?.merged_policy && !merged ? (
         <Alert

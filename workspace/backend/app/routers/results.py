@@ -8,18 +8,25 @@
   machine_score 原值不动，写 GradeRevision(old_machine_score/old_final/new_score/
   new_comment/revised_at) 留痕，更新 Grade.final_score/comment；分数 0-100 越界 400；
 - GET   /api/batches/{id}/review：复核清单（FR-21）——status=failed 或
-  abnormal_notes 非空的学生汇总（口径单源 = services/review）。
+  abnormal_notes 非空的学生汇总（口径单源 = services/review）；
+- GET   /api/grades/{grade_id}/submission-file：下载该生提交作业原文件
+  （2026-11-19 用户反馈：复核时需对照原作业；文件 = parse_zip 解压产物
+  data/uploads/{batch_id}/_extracted/ 下该生主文件）。
 """
 from __future__ import annotations
 
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.errors import AppError
-from app.models import Grade, GradeRevision
+from app.models import Grade, GradeRevision, Submission
 from app.services.review import batch_rows, parse_notes, review_reason, review_rows
+from app.services.storage import resolve_data_path
 
 router = APIRouter(prefix="/api", tags=["results"])
 
@@ -168,3 +175,47 @@ def list_review(batch_id: int, db: Session = Depends(get_db)) -> dict:
         "total": len(items),
         "review": items,
     }
+
+
+@router.get("/grades/{grade_id}/submission-file")
+def download_submission(grade_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    """下载该生提交作业原文件（2026-11-19 用户反馈：复核时需对照原作业）。
+
+    - grade → student → submission（每生 1 行，parse_and_persist upsert 保证）；
+    - 文件 = resolve_data_path(submission.file_path)（_extracted/ 解压产物主文件）；
+    - 文件名含中文（雨课堂原文件名），RFC 5987 filename* 编码（同 export.py 口径）；
+    - 文件丢失（手动清理/中断）→ 404 submission_file_missing（前端提示重传材料）。
+    """
+    grade = _grade_or_404(db, grade_id)
+    sub = (
+        db.query(Submission)
+        .filter(Submission.student_id == grade.student_id)
+        .first()
+    )
+    if sub is None:
+        raise AppError(
+            "submission_missing",
+            f"学生 {grade.student.sid} 无提交记录",
+            status_code=404,
+        )
+
+    path = resolve_data_path(sub.file_path)
+    if not path.is_file():
+        raise AppError(
+            "submission_file_missing",
+            f"提交文件不存在（可能已被清理）: {sub.file_path}",
+            status_code=404,
+        )
+
+    download_name = path.name
+    ascii_fallback = f"submission-{grade.student.sid}{path.suffix}"
+    return FileResponse(
+        path,
+        headers={
+            # RFC 5987：filename* 编码 UTF-8 文件名；filename 给 ASCII 兜底
+            "Content-Disposition": (
+                f"attachment; filename=\"{ascii_fallback}\"; "
+                f"filename*=UTF-8''{quote(download_name)}"
+            ),
+        },
+    )

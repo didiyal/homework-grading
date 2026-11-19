@@ -6,15 +6,23 @@
 
 ### 进行中
 
+- 2026-11-19 **新增** frontend-design.md（大厂设计调研实抓核验：antd 5.29.3 红线+五页组件映射+theme tokens）并提交 frontend 骨架卡（React18+AntD5 六页全量，PM 四项验收）；后端 P0 修补卡（批次列表/删除/重命名+parse 后自动对账，166 tests）
+- 2026-11-19 **变更** 目录迁移：backend/frontend 迁入统一 workspace/（git mv 保留历史）
+- 2026-11-19 **新增** E2E 全链路实测 76 份真实批次（软件工程3班实验一，~20 分钟真 LLM 批改，0 失败；分布 74.9 均分/9 人封顶与 skill 口径一致）；用户实测反馈驱动 4 张修补卡：
+  - 上传页新建批次状态残留（RoutedPage key 重挂载）+ 单材料删除重传（DELETE /api/uploads/{id}/{kind}）
+  - new 流程连续上传竞态（batchIdRef+串行链，三份必落同一批次；连带消灭 MySQL 死锁 1213）
+  - 结果页全员误标异常（前后端统一 base_only 权威判定，替换 doc_status!=='正常' 永真误判）+ done 批次进度回看 0/0（read_progress done 态回填，P-007）
+  - 契约页点击无反应（StepsForm children 必须用 StepsForm.StepForm，div 壳无 BaseForm 实例）；上传页拖拽假成功（受控回显过滤 uploading 条目）
+  - StepBar v2（done 批次全步可点+finish 绿标题标色）+ 单生作业文件下载（GET /api/grades/{id}/submission-file，RFC5987 雨课堂原名）；全量 178 passed
+- 2026-11-16 **新增** backend Step 0~4 五卡实施完成（骨架十表 ORM/上传门闩/花名册对账/引擎工具层移植/LLM 四函数+契约路由），全量测试 106 passed；依赖冲突锁定（pydantic-ai-slim 1.0.18/openai 2.14.0/otel 1.43.0）；GLM 真 key 待 Step 5 验收轮
+- 2026-11-16 **新增** backend Step 5（固定计划执行器+后台线程+中断恢复，23 用例 L3 轨迹）、Step 6+7（结果改分留痕/复核单源/三 Sheet Excel/统计，22 用例）；全量 152 passed
+- 2026-11-16 **新增** Step8 端到端真批改冒烟 11 项全通（上传→门闩→契约→confirm→start→progress→results→stats→export.xlsx）
+- 2026-11-16 **变更** 修补卡 D-19/D-19a：LLM 统一 max_tokens+180s 超时+禁思考开关（Ark coding 模型长思考链 306s→8.5s 实测）；E2E 首轮暴露
 - 2026-11-12 **新增** development/v0.1.0 四份文档：架构设计（双模式编排+7 工具层+判定分层+人审点+ER/API）、任务拆解（Step 0~8 对 FR）、测试策略（AC×18 地图+41 份回归基准）、发布检查清单；决策 D-17 引擎定案（Pydantic AI，Pi=TS 不可用/LangGraph 备选）
 - 2026-11-12 **变更** CONTRIBUTING：development 层加第 4 份 architecture.md（论文素材源）
 - 2026-11-12 **新增** product/v0.1.0 三件套（产品概述 / 功能需求 FR-V010-01~23 / 验收标准 AC-V010-01~17），product/current.md 指向 v0.1.0
 - 2026-11-12 **新增** 项目协作记忆区 memory\（board/pipeline/pitfalls/archive，铁律「沟通不落盘」）；决策 D-13 引擎架构定案、D-14 文档节奏、D-15 记忆区落档
 - 2026-11-12 建立 docs 文档体系骨架（参照 ctgu-models 四层结构 + 毕设扩展 academic/ 与 decision-log.md）
+- 2026-11-15 **变更** testing-strategy.md 测试分层升级为四层测试金字塔（L1 组件确定性/L2 组件 LLM 格式/L3 轨迹过程/L4 终态质量锚点），依据业界 agent 测试共识（LangSmith/DeepEval/Anthropic）；LLM-as-judge 留 v0.3 评估
 - 2026-11-11~12 需求挖掘 5 轮问答完成，结论落档 decision-log.md（18 条决策）
 - 2026-10-28 克隆 homework-statistics 参考仓库并完成代码阅读（雨课堂下载 + 统计工具集）
-- 2026-11-15 **变更** testing-strategy.md 测试分层升级为四层测试金字塔（L1 组件确定性/L2 组件 LLM 格式/L3 轨迹过程/L4 终态质量锚点），依据业界 agent 测试共识（LangSmith/DeepEval/Anthropic）；LLM-as-judge 留 v0.3 评估
-- 2026-11-16 **新增** backend Step 0~4 五卡实施完成（骨架十表 ORM/上传门闩/花名册对账/引擎工具层移植/LLM 四函数+契约路由），全量测试 106 passed；依赖冲突锁定（pydantic-ai-slim 1.0.18/openai 2.14.0/otel 1.43.0）；GLM 真 key 待 Step 5 验收轮
-- 2026-11-16 **新增** backend Step 5（固定计划执行器+后台线程+中断恢复，23 用例 L3 轨迹）、Step 6+7（结果改分留痕/复核单源/三 Sheet Excel/统计，22 用例）；全量 152 passed
-- 2026-11-16 **新增** Step8 端到端真批改冒烟 11 项全通（上传→门闩→契约→confirm→start→progress→results→stats→export.xlsx）
-- 2026-11-16 **变更** 修补卡 D-19/D-19a：LLM 统一 max_tokens+180s 超时+禁思考开关（Ark coding 模型长思考链 306s→8.5s 实测）；E2E 首轮暴露
