@@ -108,6 +108,44 @@ def parse_markdown(path, is_image=False) -> str:
         return ''
 
 
+def _extract_docx_links(path) -> list[str]:
+    """提取 docx 内全部超链接目标 URL（2026-11-19 新增，仓库链接误判修复）。
+
+    背景：学生常把仓库地址写成 Word 超链接（老式 HYPERLINK 字段或新式 rels 外链），
+    两类目标 URL 都不在可见文本里——python-docx 的 p.text / markitdown 转换均只拼
+    显示文本（实测周子皓案例：『六、仓库地址 周子皓/软件工程』，gitee.com/reetatd/...
+    完全丢失 ⇒ urls=[] ⇒ 误判「有报告·无仓库」封顶）。双路提取：
+    1. word/document.xml 的 instrText 老式字段（HYPERLINK "url"）；
+    2. word/_rels/document.xml.rels 的新式外链（Target + TargetMode=External）。
+    返回原始 URL 列表（去重保序；交给 classify_urls 清洗分类）。
+    """
+    urls: list[str] = []
+    try:
+        with zipfile.ZipFile(path) as z:
+            try:
+                xml = z.read('word/document.xml').decode('utf-8', errors='ignore')
+            except KeyError:
+                return urls
+            # 老式字段超链接：instrText 里的 HYPERLINK "url"（&quot; 是 XML 转义引号）
+            for instr in re.findall(r'<w:instrText[^>]*>([^<]*)</w:instrText>', xml):
+                m = re.match(r'\s*HYPERLINK\s+&quot;([^&]+)&quot;', instr) or \
+                    re.match(r'\s*HYPERLINK\s+"([^"]+)"', instr)
+                if m and m.group(1).startswith('http'):
+                    urls.append(m.group(1))
+            # 新式外链：rels Target + External
+            try:
+                rels = z.read('word/_rels/document.xml.rels').decode('utf-8', errors='ignore')
+                urls.extend(
+                    t for t in re.findall(r'Target="([^"]+)"', rels) if t.startswith('http')
+                )
+            except KeyError:
+                pass
+    except Exception:
+        return []
+    # 去重保序（同链接可能同时出现在字段与 rels）
+    return list(dict.fromkeys(urls))
+
+
 def _parse_docx(path) -> str:
     """docx 真解析（python-docx）：段落 + 表格单元格拼接为纯文本。
 
@@ -271,6 +309,15 @@ def build_record(base, path, id_re) -> SubmissionRecord:
         fmt_tag = '格式:pdf' if ext == '.pdf' else ''
         # docx → python-docx 真解析；pdf → markitdown 桩（Step 3 恒空，Step 4 接真）
         text = _parse_docx(path) if ext == '.docx' else parse_markdown(path)
+        # 超链接目标 URL 补录（2026-11-19 仓库链接误判修复）：p.text/转换器均只拼
+        # 显示文本，HYPERLINK 目标 URL 会整体丢失——追加为「链接: url」行，
+        # 让 URL_RE 照常提取（正常态判定依赖仓库 URL 存在）。
+        if ext == '.docx':
+            links = _extract_docx_links(path)
+            if links:
+                text = (text + '\n' if text.strip() else '') + '\n'.join(
+                    f'链接: {u}' for u in links
+                )
         if not text.strip():
             parse_note = '文档无文本(疑为纯图片/扫描件)'
             text = ''
