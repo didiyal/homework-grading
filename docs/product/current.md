@@ -1,6 +1,6 @@
 # product
 
-当前工作大版本：**v0.1.0（进行中）**
+当前工作大版本：**v0.1.1（进行中）**（v0.1.0 已发布，tag `v0.1.0`）
 
 - [产品概述](v0.1.0/product-overview.md)
 - [功能需求](v0.1.0/functional-requirements.md)
