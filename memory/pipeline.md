@@ -14,5 +14,6 @@
 | P-013 | 用户需求：StepBar v2（done 全步可点+绿标色）+ 单生作业下载端点/按钮 | ZCode 亲修 | ✅ 完成（178 passed+API 200+浏览器截图验收） | workspace/（commit 0f7179d） | #440；docs 同步 CHANGELOG/ROADMAP/checklist/pitfalls |
 | P-015 | v0.1.1 文档落档：product 增量（FR/AC-V011）+ development 五份（架构增量/Step9~14/76基线/发布清单/降耦清单）+ CONTRIBUTING 补丁落位规则 | ZCode 亲做 | ✅ 完成（PM 自做文档；一致性自检 + 链接核验通过） | docs/product/v0.1.1/ + docs/development/v0.1.1/ + 6 处同步 | 2026-11-20；降耦审查前端 6 类/后端 5 类，含 9 项「明确不做」防过度抽取 |
 | P-016 | v0.1.1 判定精化三合一（内嵌图 vision + 判定细分封顶解耦 + .doc 解析，Step 9~11） | ZCode 指派 | ✅ 完成（agent 实施，PM 独立验收：215 passed + 原 178 断言零修改 + 真实数据回放 + 三项手工实测） | workspace/backend/app/（commit 待提交） | 2026-11-20；实施补两道门（OLE2 签名/改名 docx 嗅探）；阈值口径由中文数修正为原始 text_len |
-| P-017 | v0.1.1 降耦重构（Step 12，P0×5 + P1×6） | 待派 | 待命 | workspace/frontend/src/{api,hooks,shared,components}/ + backend/app/{repo,constants}.py | 必须单独一轮（不与功能改动交织）；验收：原断言零修改 + tsc + build + 六页实测；逐项见 refactor-plan.md |
+| P-017 | v0.1.1 降耦重构（Step 12，P0×5 + P1×6） | ZCode 指派 | ✅ 完成（agent 实施，PM 独立验收：215 全绿 + tests 零触碰 + tsc/build + 六页浏览器实测 + 12 端点 API 冒烟） | workspace/（commit ca6434c） | 2026-11-21；22 处错误文案→errText、逃逸断言消灭、26 处 URL→端点层、双 2000→usePolling、404/RFC5987/状态常量各单源 |
+| P-018 | v0.1.1 发布收口（Step 13~14）：.env.example + 根 README + downgrade 演练 + dist 部署验证 + 76 份锚点反填 | ZCode 亲做 | 待命 | 项目根 + docs/development/v0.1.1/release-checklist.md | 落收后打 tag v0.1.1 |
 | P-009 | release-checklist 收口（v0.1.0 发布） | 待派 | 待命 | docs/development/v0.1.0/release-checklist.md | 前置：P-007 修复 + E2E 全链路（含契约 PUT 真 LLM） |
