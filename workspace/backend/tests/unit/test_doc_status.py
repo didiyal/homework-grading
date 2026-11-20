@@ -15,9 +15,11 @@
 import pytest
 
 from app.engine.tools.doc_status import (
+    CN_RE,
     base_status,
     category_status,
     doc_status,
+    is_capped,
     is_normal,
     length_tier,
     report_depth,
@@ -239,3 +241,134 @@ def test_is_normal_modes():
                 "有报告·无仓库", "有报告·仅主页"):
         assert is_normal(bad, "不联网") is False
         assert is_normal(bad, "报告类") is False
+
+
+# ==================== v0.1.1 Step 10：判定细分 + 封顶解耦（FR-V011-02）====================
+# 判定新档：编程类·不联网、无 repo 无 homepage 时按 length_tier(text_len) 拆两档：
+#   text_len ≥800（中等/充实）→ 有报告·无仓库地址 [非正常但不封顶，进复核]
+#   text_len  <800（简短/空）  → 有报告·无仓库     [非正常且封顶，v0.1.0 行为]
+# 阈值口径 = 原始 text_len（含 URL/HTML 噪声），不是剥净后中文字符数。
+
+def _noise_report(raw_len: int) -> str:
+    """构造「原始长度达标但剥净后中文很少」的报告（覃祯獒形态：大批 URL 行 + 表格残留）。
+
+    三行一组：两条纯 ASCII 噪声行（长 URL / 表格残留）+ 一条 20 汉字正文行——
+    噪声约占 85% 原始长度，故剥净后中文字符数远低于 800。
+    """
+    noise_url = ("https://gitee.com/owner/repo/blob/main/src/main.py?utm_source=x&ref=main"
+                 "  运行截图与日志片段 " + "=" * 40)
+    noise_tbl = "| name | sid | score | note | --- | --- | --- | --- | " * 2
+    body_line = "实验过程叙述完整，压力流量数据记录齐全，结论与改进方案均已给出。"
+    lines = []
+    while sum(len(x) + 1 for x in lines) < raw_len:
+        lines.extend([noise_url, noise_tbl, body_line])
+    return "\n".join(lines)[:raw_len]
+
+
+def test_doc_status_offline_no_repo_long_report_uncapped():
+    """不联网·无仓库·原始 text_len ≥800 → 「有报告·无仓库地址」；非正常但不封顶。"""
+    body = LONG * 40                                   # 原始长度远超 800
+    r = rec(text_len=len(body))
+    st = doc_status(r, body, "编程类", "不联网")
+    assert st == "有报告·无仓库地址"
+    assert is_normal(st, "不联网") is False            # 判定态不变：仍进复核清单
+    assert is_capped(st, "不联网") is False            # 封顶态解耦：不压基础分
+
+
+def test_doc_status_offline_no_repo_short_report_capped():
+    """不联网·无仓库·原始 text_len <800 → 「有报告·无仓库」；非正常且封顶（v0.1.0 行为）。"""
+    body = "本实验搭建液压传动调速回路，记录缸速变化。"      # 20 余字，<800
+    r = rec(text_len=len(body))
+    st = doc_status(r, body, "编程类", "不联网")
+    assert st == "有报告·无仓库"
+    assert is_normal(st, "不联网") is False
+    assert is_capped(st, "不联网") is True
+
+
+def test_doc_status_offline_no_repo_text_len_boundary_800():
+    """边界：text_len 恰 800 → 归 ≥800 档（「中等」下界含等号，与 length_tier 一致）。"""
+    r = rec(text_len=800)
+    st = doc_status(r, LONG, "编程类", "不联网")
+    assert st == "有报告·无仓库地址"
+    assert is_capped(st, "不联网") is False
+    # 799 对照组：落到「简短」档
+    assert doc_status(rec(text_len=799), LONG, "编程类", "不联网") == "有报告·无仓库"
+
+
+def test_doc_status_noise_heavy_report_judged_by_raw_length():
+    """口径校正回归（覃祯獒形态）：原始 2800+ 字含大量 URL/空白噪声，剥净后中文 <800。
+
+    ★ 本条是最关键用例：若实现误用「剥净后中文字符数」作阈值，此用例必红。
+    实测依据（批次 26）：覃祯獒 text_len=2823，剥净后中文仅 746。
+    """
+    body = _noise_report(2823)
+    assert len(body) >= 2800                                  # 原始长度达标
+    cn = len(CN_RE.findall(strip_to_body(body)))
+    assert cn < 800                                           # 剥净后中文不足（噪声占大头）
+    st = doc_status(rec(text_len=len(body)), body, "编程类", "不联网")
+    assert st == "有报告·无仓库地址"
+    assert is_normal(st, "不联网") is False
+    assert is_capped(st, "不联网") is False
+
+
+def test_doc_status_offline_with_repo_still_normal():
+    """不联网·有仓库 URL → 「报告+仓库(未核验)」正常态，不封顶（v0.1.0 行为不变）。"""
+    st = doc_status(rec(url="https://gitee.com/zs/demo", text_len=100), LONG, "编程类", "不联网")
+    assert st == "报告+仓库(未核验)"
+    assert is_normal(st, "不联网") is True
+    assert is_capped(st, "不联网") is False
+
+
+def test_doc_status_offline_homepage_only_still_capped():
+    """不联网·无 repo 有 homepage → 「有报告·仅主页」；封顶（仅主页不适用新档）。"""
+    st = doc_status(rec(homepage="https://github.com/zs", text_len=3000), LONG, "编程类", "不联网")
+    assert st == "有报告·仅主页"
+    assert is_capped(st, "不联网") is True
+
+
+def test_doc_status_report_type_never_emits_repo_labels():
+    """报告类同素材：不出现任何仓库类标注（品类追加判定互不干扰，FR-V010-15 / AC-V011-02④）。"""
+    for r in (rec(text_len=2823), rec(url="https://gitee.com/zs/demo", text_len=2823),
+              rec(homepage="https://github.com/zs", text_len=2823)):
+        st = doc_status(r, LONG * 40, "报告类", "报告类")
+        assert st in ("有报告", "有报告(+仓库)")
+        assert is_capped(st, "报告类") is False
+
+
+def test_is_capped_generic_set_all_true():
+    """通用集五档全部封顶（v0.1.0 封顶行为零变更）。"""
+    for bad in ("仅图片", "内容极少", "内容不相关", "格式未解析", "仅仓库URL"):
+        assert is_capped(bad, "不联网") is True
+        assert is_capped(bad, "联网") is True
+        assert is_capped(bad, "报告类") is True
+
+
+def test_is_capped_three_mode_truth_table():
+    """is_capped 三模式 × 状态真值表（封顶集 = 非正常集 − {有报告·无仓库地址}）。"""
+    normal_map = {
+        "联网": {"报告+仓库"},
+        "不联网": {"报告+仓库", "报告+仓库(未核验)"},
+        "报告类": {"有报告", "有报告(+仓库)"},
+    }
+    statuses = set(normal_map["联网"]) | set(normal_map["不联网"]) | set(normal_map["报告类"]) | {
+        "仅仓库URL", "仅图片", "内容极少", "内容不相关", "格式未解析",
+        "有报告·无仓库", "有报告·无仓库地址", "有报告·仅主页", "有报告·仓库不可达",
+    }
+    for mode, normals in normal_map.items():
+        for st in statuses:
+            expected = (st not in normals) and st != "有报告·无仓库地址"
+            assert is_capped(st, mode) is expected, f"mode={mode} status={st}"
+
+
+def test_is_capped_report_mode_boundary_not_capped_label():
+    """边界：报告类下传入「有报告·无仓库地址」（不该发生）→ False（不被当作封顶态）。"""
+    assert is_capped("有报告·无仓库地址", "报告类") is False
+    assert is_normal("有报告·无仓库地址", "报告类") is False   # 判定态仍是「非正常」
+
+
+def test_is_capped_rejects_boolean_mode():
+    """is_capped 与 is_normal 同口径：mode 必须显式枚举（坑 #20 回归）。"""
+    with pytest.raises(ValueError):
+        is_capped("内容极少", True)
+    with pytest.raises(ValueError):
+        is_capped("内容极少", "offline")

@@ -39,7 +39,7 @@ from app.engine.llm.scoring import score_one as _score_one
 from app.engine.tools import doc_status as doc_status_tool
 from app.engine.tools import parse_zip as parse_zip_tool
 from app.engine.tools import repo_check as repo_check_tool
-from app.engine.tools.doc_status import is_normal
+from app.engine.tools.doc_status import is_capped, is_normal
 from app.errors import AppError
 from app.models import Batch, BatchStat, Grade, ScoringContract, Student, Submission
 from app.services.reconciliation import reconcile
@@ -112,7 +112,12 @@ def _image_paths(rec, work_dir: Path) -> list[str]:
 
 
 def _record_to_dict(rec) -> dict:
-    """SubmissionRecord → score/doc_status 用的 dict（text 取 text_head，prompt 有界）。"""
+    """SubmissionRecord → score/doc_status 用的 dict（text 取 text_head，prompt 有界）。
+
+    text_len 取**记录全文原始长度**（rec.text_len，含 URL/HTML 噪声），不是 text_head 截断后
+    的长度——v0.1.1 判定细分（有报告·无仓库地址）以原始篇幅为阈值口径（architecture §1），
+    截断会给 >6000 字的报告错判档位（且与 length_tier 的既定口径不一致）。
+    """
     text = rec.text_head or rec.text
     return {
         "sid": rec.sid,
@@ -121,7 +126,7 @@ def _record_to_dict(rec) -> dict:
         "ext": rec.ext,
         "parse_note": rec.parse_note,
         "text": text,
-        "text_len": len(text),
+        "text_len": int(rec.text_len or len(text)),
         "urls": list(rec.urls or []),
         "url": rec.url,
         "homepages": list(rec.homepages or []),
@@ -367,6 +372,7 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
             _step(services, "doc_status", sid=sid)
             status_raw = services.doc_status(rec_dict, rec_dict["text"], assignment_type, mode, topic_kws)
             normal = is_normal(status_raw, mode)
+            capped = is_capped(status_raw, mode)   # v0.1.1：封顶态与判定态解耦（FR-V011-02）
 
             # 步骤 3：仓库核查（结果 v0.1 供留痕/后续扩展；判定语义已由 doc_status 承接）
             _step(services, "repo_check", sid=sid)
@@ -379,10 +385,33 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
                 _step(services, "image_understand", sid=sid, n_images=len(image_paths))
                 image_desc = services.understand_images(image_paths, context_text)
 
-            # 步骤 5：评分（正常态传 'normal'，异常态传判定原文；封顶兜底在 score_one 内部）
+            # 步骤 4b（条件，v0.1.1 FR-V011-01）：图片里的仓库地址回灌 + 重判一次
+            # 严格条件（缺一不可），否则既有轨迹断言破（test_planner 按步名精确等值）：
+            #   ① image_desc 非空；② 正文当前没有任何 URL（rec_dict['urls'] 为空）
+            #   ③ 从 image_desc 命中 gitee/github 仓库地址（回灌出了正文没有的新 URL）
+            # 满足才补进 urls/url，并重判 doc_status（_step 记 doc_status(rejudge=True)）。
+            if image_desc and not rec_dict.get("urls"):
+                img_repos, img_homes = parse_zip_tool.classify_urls(
+                    mm.group(0) for mm in parse_zip_tool.URL_RE.finditer(image_desc)
+                )
+                if img_repos or img_homes:
+                    if img_repos:
+                        rec_dict["urls"] = list(img_repos)
+                        rec_dict["url"] = img_repos[0]
+                    if img_homes:
+                        rec_dict["homepages"] = list(img_homes)
+                        rec_dict["homepage"] = img_homes[0]
+                    _step(services, "doc_status", sid=sid, rejudge=True)
+                    status_raw = services.doc_status(
+                        rec_dict, rec_dict["text"], assignment_type, mode, topic_kws
+                    )
+                    normal = is_normal(status_raw, mode)
+                    capped = is_capped(status_raw, mode)
+
+            # 步骤 5：评分（正常态传 'normal'，异常态传判定原文；封顶由 capped 显式决定）
             _step(services, "score_one", sid=sid)
             status_arg = "normal" if normal else status_raw
-            result = services.score_one(contract_dict, rec_dict, status_arg, image_desc)
+            result = services.score_one(contract_dict, rec_dict, status_arg, image_desc, capped)
 
             # 步骤 6：写 Grade（机器分/最终分/依据/评语/封顶/判定/异常标注）
             _write_grade_done(db, student, rec_dict, status_raw, normal, result)

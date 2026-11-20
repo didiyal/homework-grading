@@ -1,7 +1,10 @@
 """评分函数（FR-10/17）：LLM 结构化评分 + 代码侧封顶兜底。
 
 封顶规则（architecture §3.3，代码侧强制、不信 LLM 自觉）：
-- status 非 normal（仅图片/内容极少/内容不相关/格式未解析/仅仓库URL 等）⇒ score=base_score 且 base_only=True；
+- capped=True（判定异常且触发封顶：仅图片/内容极少/内容不相关/格式未解析/仅仓库URL/
+  有报告·无仓库 等）⇒ score=base_score 且 base_only=True；
+- capped=False ⇒ 尊重 LLM 输出（含「有报告·无仓库地址」档：判定异常进复核但不封顶，
+  v0.1.1 FR-V011-02 的判定态/封顶态解耦）；
 - score 超界（LLM 想给 120）⇒ clamp 到 0-100。
 
 严厉度三档语义（skill 第 7 步规则固化，architecture §3.2 score 行）写进 prompt 模板。
@@ -59,10 +62,14 @@ _PROMPT_TMPL = """你是课程作业批改系统的评分模型。请按下面�
 
 ## 输出要求
 按契约的维度逐项评判，输出：
-- score：0-100 整数总分（若判定状态非 normal，你只需按契约给基础分口径，代码侧会强制封顶）；
+- score：0-100 整数总分（{capped_hint}）；
 - score_basis：逐维度得分说明（维度名+得分+依据）；
 - comment：给学生的中文评语（2~4 句，具体到内容，不说空话）；
 - base_only：是否仅给基础分。"""
+
+# 封顶提示（v0.1.1：判定态与封顶态解耦后，prompt 必须按 capped 而非 status 给指示）
+_CAPPED_HINT_CAPPED = "本次判定触发封顶：只需按契约给基础分口径，代码侧会强制封顶"
+_CAPPED_HINT_UNCAPPED = "本次判定不封顶：请按报告实际质量正常给分（判定提示仅用于复核参考）"
 
 
 def _summarize_run_signals(record: dict[str, Any], limit: int = 1200) -> str:
@@ -77,25 +84,44 @@ def _summarize_run_signals(record: dict[str, Any], limit: int = 1200) -> str:
     return "\n".join(parts)
 
 
+def _resolve_capped(capped: bool | None, status: str) -> bool:
+    """封顶标志归一：显式入参保真；None 回退到旧口径 (status != 'normal')。
+
+    默认值给 None 而非 True/False 的理由（v0.1.1 Step 10）：
+    - 若默认 False，既有「非 normal ⇒ 封顶」用例会全红（调用方漏传即失去封顶）；
+    - 若默认 True，正常态调用方漏传会被误封顶；
+    - None 回退到旧语义 (status != "normal") ⇒ 漏改的调用方行为零变更，不崩。
+    planner 必须显式传（判定态与封顶态已解耦，不能靠 status 字面推断）。
+    """
+    if capped is None:
+        return str(status) != "normal"
+    return bool(capped)
+
+
 def score_one(
     contract_dict: dict[str, Any],
     record: dict[str, Any],
     status: str,
     image_desc: str = "",
+    capped: bool | None = None,
 ) -> ScoreResult:
     """单生评分：LLM 结构化输出 → 代码侧封顶兜底。
 
     - contract_dict：ScoringContract 行的 dict（含 merged_policy/base_score/severity）；
     - record：parse_zip 输出的提交记录 dict（text/ext/urls/parse_note 等）；
-    - status：doc_status 判定（normal/仅图片/内容极少/内容不相关/格式未解析/仅仓库URL…）；
-    - image_desc：image_understand 的描述文本（可空）。
+    - status：doc_status 判定原文字符串（**仅供 prompt 展示**，不再决定封顶）；
+    - image_desc：image_understand 的描述文本（可空）；
+    - capped：是否封顶基础分。planner 用 doc_status.is_capped() 显式传入；
+      默认 None ⇒ 回退旧口径 (status != "normal")，保证漏改调用方行为不变。
 
-    兜底（FR-17，代码强制）：status 非 normal ⇒ score=base_score 且 base_only=True，
-    与 LLM 输出无关；score 超界 clamp 0-100。
+    兜底（FR-17，代码强制）：capped=True ⇒ score=base_score 且 base_only=True，
+    与 LLM 输出无关；capped=False ⇒ 采用 LLM 输出；score 超界 clamp 0-100。
     """
     base_score = int(contract_dict.get("base_score", 60) or 60)
     severity = str(contract_dict.get("severity") or "适中")
     merged_policy = str(contract_dict.get("merged_policy") or "（契约缺失：按通用标准评分，基础分 %d）" % base_score)
+
+    capped_flag = _resolve_capped(capped, status)
 
     prompt = _PROMPT_TMPL.format(
         merged_policy=merged_policy[:4000],
@@ -107,6 +133,7 @@ def score_one(
         parse_note=str(record.get("parse_note") or "（无）"),
         record_text=_summarize_run_signals(record),
         image_desc=image_desc or "（无图片描述）",
+        capped_hint=_CAPPED_HINT_CAPPED if capped_flag else _CAPPED_HINT_UNCAPPED,
     )
 
     # LLM 输出（允许其 JSON 越界，clamp 在代码侧做）；max_tokens=1024 压住思考链（D-19）
@@ -118,9 +145,8 @@ def score_one(
     elif score > 100:
         score = 100
 
-    # —— 封顶兜底（代码侧强制，不信 LLM）——
-    is_normal = status == "normal"
-    if not is_normal:
+    # —— 封顶兜底（代码侧强制，不信 LLM；v0.1.1 起读 capped 而非 status 字面）——
+    if capped_flag:
         score = base_score
         base_only = True
     else:

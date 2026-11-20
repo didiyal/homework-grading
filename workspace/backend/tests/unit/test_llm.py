@@ -236,7 +236,7 @@ class TestScoring:
             "base_only": False,
         }, ensure_ascii=False)))
 
-        r = score_one(CONTRACT, RECORD, "normal", image_desc="")
+        r = score_one(CONTRACT, RECORD, "normal", image_desc="", capped=False)
         assert isinstance(r, ScoreResult)
         assert r.score == 82 and 0 <= r.score <= 100
         assert r.score_basis and r.comment
@@ -249,7 +249,7 @@ class TestScoring:
             "score": 120, "score_basis": "超纲给分", "comment": "很好", "base_only": False,
         })))
 
-        r = score_one(CONTRACT, RECORD, "normal")
+        r = score_one(CONTRACT, RECORD, "normal", capped=False)
         assert r.score == 100
 
     def test_score_negative_clamped(self, glm_mock):
@@ -257,7 +257,7 @@ class TestScoring:
         _mock_chat(router, _chat_response(tool_args=json.dumps({
             "score": -5, "score_basis": "x", "comment": "y", "base_only": False,
         })))
-        assert score_one(CONTRACT, RECORD, "normal").score == 0
+        assert score_one(CONTRACT, RECORD, "normal", capped=False).score == 0
 
     @pytest.mark.parametrize("status", ["仅图片", "内容极少", "内容不相关", "格式未解析"])
     def test_abnormal_status_forced_base(self, glm_mock, status):
@@ -267,7 +267,7 @@ class TestScoring:
             "score": 95, "score_basis": "LLM 自作主张", "comment": "给高分", "base_only": False,
         }, ensure_ascii=False)))
 
-        r = score_one(CONTRACT, RECORD, status)
+        r = score_one(CONTRACT, RECORD, status, capped=True)
         assert r.score == 60  # base_score
         assert r.base_only is True
 
@@ -276,7 +276,7 @@ class TestScoring:
         _mock_chat(router, _chat_response(tool_args=json.dumps({
             "score": 88, "score_basis": "依据", "comment": "评语", "base_only": False,
         }, ensure_ascii=False)))
-        r = score_one(CONTRACT, RECORD, "仅图片")
+        r = score_one(CONTRACT, RECORD, "仅图片", capped=True)
         assert r.score_basis == "依据" and r.comment == "评语"  # 依据/评语保留供复核
 
     def test_prompt_contains_policy_and_severity(self, glm_mock):
@@ -284,7 +284,7 @@ class TestScoring:
         route = _mock_chat(router, _chat_response(tool_args=json.dumps({
             "score": 70, "score_basis": "b", "comment": "c", "base_only": False,
         })))
-        score_one(CONTRACT, RECORD, "normal")
+        score_one(CONTRACT, RECORD, "normal", capped=False)
         prompt_text = _last_prompt_text(route)
         assert "基础分60" in prompt_text          # merged_policy 内嵌
         assert "按证据给满" in prompt_text        # 适中档语义写进模板
@@ -296,7 +296,7 @@ class TestScoring:
             "score": 70, "score_basis": "b", "comment": "c", "base_only": False,
         })))
         strict = dict(CONTRACT, severity="严格")
-        score_one(strict, RECORD, "normal")
+        score_one(strict, RECORD, "normal", capped=False)
         assert "按规范度扣分" in _last_prompt_text(route)
 
     def test_image_desc_in_prompt(self, glm_mock):
@@ -304,8 +304,62 @@ class TestScoring:
         route = _mock_chat(router, _chat_response(tool_args=json.dumps({
             "score": 70, "score_basis": "b", "comment": "c", "base_only": False,
         })))
-        score_one(CONTRACT, RECORD, "normal", image_desc="图中为液压回路 HMI 界面截图")
+        score_one(CONTRACT, RECORD, "normal", image_desc="图中为液压回路 HMI 界面截图",
+                  capped=False)
         assert "液压回路 HMI 界面截图" in _last_prompt_text(route)
+
+    # ---------- v0.1.1 Step 10：封顶与判定解耦（FR-V011-02）----------
+    def test_capped_false_non_normal_keeps_llm_score(self, glm_mock):
+        """capped=False 且 status 非 normal → 分数取 LLM 输出不覆盖，base_only 取 LLM 值。
+
+        「有报告·无仓库地址」是本版新增的「异常进复核但不封顶」档：判定态仍非 normal，
+        但 score 不得被压回 base_score（这是封顶态与判定态解耦的核心语义）。
+        """
+        router, _ = glm_mock
+        _mock_chat(router, _chat_response(tool_args=json.dumps({
+            "score": 78, "score_basis": "内容完整，仅漏写仓库地址", "comment": "报告写得不错",
+            "base_only": False,
+        }, ensure_ascii=False)))
+
+        r = score_one(CONTRACT, RECORD, "有报告·无仓库地址", capped=False)
+        assert r.score == 78                    # LLM 输出保留（未被压到 base 60）
+        assert r.base_only is False             # 取 LLM 值
+        assert r.score_basis and r.comment      # 依据/评语照常保留
+
+    def test_capped_true_non_normal_forces_base_any_score(self, glm_mock):
+        """capped=True → 无论 status 字面是什么（哪怕 'normal'）都强制 base 分 + base_only。"""
+        router, _ = glm_mock
+        _mock_chat(router, _chat_response(tool_args=json.dumps({
+            "score": 95, "score_basis": "b", "comment": "c", "base_only": False,
+        }, ensure_ascii=False)))
+        r = score_one(CONTRACT, RECORD, "有报告·无仓库", capped=True)
+        assert r.score == 60 and r.base_only is True
+
+    def test_capped_false_normal_keeps_llm_score_and_base_only(self, glm_mock):
+        """capped=False 且 LLM 自报 base_only=True → 尊重 LLM（不二次改判）。"""
+        router, _ = glm_mock
+        _mock_chat(router, _chat_response(tool_args=json.dumps({
+            "score": 62, "score_basis": "b", "comment": "c", "base_only": True,
+        }, ensure_ascii=False)))
+        r = score_one(CONTRACT, RECORD, "normal", capped=False)
+        assert r.score == 62 and r.base_only is True
+
+    def test_capped_default_derived_from_status_for_legacy_callers(self):
+        """capped 默认 None → 内部回退到 (status != 'normal')，既有调用方语义不变。
+
+        不发起 LLM 调用，直接校验参数默认值的回退口径（防漏改调用方崩溃）。
+        """
+        import inspect
+
+        sig = inspect.signature(score_one)
+        assert sig.parameters["capped"].default is None
+        # 语义回退：非 normal 即封顶，normal 即不封顶
+        from app.engine.llm.scoring import _resolve_capped
+
+        assert _resolve_capped(None, "仅图片") is True
+        assert _resolve_capped(None, "normal") is False
+        assert _resolve_capped(True, "normal") is True
+        assert _resolve_capped(False, "仅图片") is False
 
 
 # ---------- max_tokens 上限下发（决策 D-19） ----------

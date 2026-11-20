@@ -75,6 +75,46 @@ def write_src(tmp_path, name, content):
     return str(p)
 
 
+# ---------- v0.1.1 测试辅助：docx 内嵌图 / docx 外链注入 ----------
+_PNG_1PX = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+    b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+
+def make_docx_with_media(path, text="正文内容", media: dict[str, bytes] | None = None,
+                         extra_entries: dict[str, bytes] | None = None):
+    """python-docx 造 docx → 再用 zipfile 手工塞 word/media/* 等条目（测内嵌图用）。"""
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph(text)
+    buf = io.BytesIO()
+    doc.save(buf)
+    data = buf.getvalue()
+    patch = dict(media or {})
+    patch.update(extra_entries or {})
+    if patch:
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w") as dst:
+            for zi in src.infolist():
+                dst.writestr(zi.filename, src.read(zi))
+            for name, blob in patch.items():
+                dst.writestr(name, blob)
+        data = out.getvalue()
+    path.write_bytes(data)
+    return str(path)
+
+
+def _media_files(directory) -> list[str]:
+    """列出目录下由内嵌图提取产生的文件（命名含 -media- 标记）。"""
+    import os
+
+    return sorted(f for f in os.listdir(str(directory)) if "-media-" in f)
+
+
+
 # ---------- fix_name：中文文件名三重编码修复 ----------
 def test_fix_name_repairs_gbk_mojibake():
     """GBK 名（无 UTF-8 flag）：zipfile 误解为 cp437 → 还原原始字节再按 gbk 解。"""
@@ -375,3 +415,334 @@ def test_parse_zip_missing_file_and_bad_regex_raise(tmp_path):
     make_zip(tmp_path / "ok.zip", {"a.txt": "x"})
     with pytest.raises(AppError):
         parse_zip(tmp_path / "ok.zip", id_regex="(((", work_dir=tmp_path)
+
+
+# ==================== v0.1.1 Step 9：docx 内嵌图提取（FR-V011-01）====================
+def test_docx_media_extracted_and_in_file_field(tmp_path):
+    """docx 含 word/media/image1.png → 落盘 + rec.file 含该图片 basename。"""
+    docx = make_docx_with_media(tmp_path / "src.docx", media={"word/media/image1.png": _PNG_1PX})
+    r = build_record("202301001-张三.docx", docx, __import__("re").compile(DEFAULT_ID_RE))
+    assert r.parse_note == ""                       # 内嵌图提取不改写 parse_note
+    assert len(_media_files(tmp_path)) == 1
+    media_name = _media_files(tmp_path)[0]
+    assert media_name.startswith("src-media-")
+    assert media_name in [n.strip() for n in r.file.split("|")]
+    # 主扩展名仍是 docx（图片扩展名不在 EXT_PRIORITY，不抢主文件）
+    assert r.ext == ".docx"
+
+
+def test_docx_multi_media_all_extracted_with_unique_names(tmp_path):
+    """同 docx 3 张 media → 三张全落盘，命名带序号不冲突。"""
+    docx = make_docx_with_media(tmp_path / "multi.docx", media={
+        "word/media/image1.png": _PNG_1PX,
+        "word/media/image2.png": _PNG_1PX + b"second",
+        "word/media/image3.jpeg": b"\xff\xd8\xff\xe0jpeg-bytes",
+    })
+    r = build_record("202301002-李四.docx", docx, __import__("re").compile(DEFAULT_ID_RE))
+    files = _media_files(tmp_path)
+    assert len(files) == 3
+    assert len(set(files)) == 3                       # 不撞名
+    names = [n.strip() for n in r.file.split("|")]
+    assert all(f in names for f in files)
+
+
+def test_docx_without_media_adds_no_files(tmp_path):
+    """无 media 的 docx → 无多余文件产出（防误提取回归）。"""
+    docx = make_docx_with_media(tmp_path / "plain.docx")
+    r = build_record("202301003-王五.docx", docx, __import__("re").compile(DEFAULT_ID_RE))
+    assert _media_files(tmp_path) == []
+    assert r.file == "202301003-王五.docx"
+
+
+def test_two_docx_media_names_prefixed_by_basename(tmp_path):
+    """两份不同 basename 的 docx 各有 media → 落盘名带各自 basename 前缀，互不覆盖。"""
+    a = make_docx_with_media(tmp_path / "reportA.docx", media={"word/media/image1.png": _PNG_1PX})
+    b = make_docx_with_media(tmp_path / "reportB.docx", media={"word/media/image1.png": b"second"})
+    ra = build_record("reportA.docx", a, __import__("re").compile(DEFAULT_ID_RE))
+    rb = build_record("reportB.docx", b, __import__("re").compile(DEFAULT_ID_RE))
+    files = _media_files(tmp_path)
+    assert len(files) == 2
+    assert any(f.startswith("reportA-media-") for f in files)
+    assert any(f.startswith("reportB-media-") for f in files)
+    assert ra.file != rb.file
+
+
+def test_docx_corrupt_media_entry_skipped_no_note_change(tmp_path):
+    """损坏 media（目录项 / 空字节）跳过、不抛异常、parse_note 不被改写。"""
+    docx = make_docx_with_media(
+        tmp_path / "bad.docx", media={"word/media/image1.png": b""},
+        extra_entries={"word/media/": b"", "word/media/notes.txt": b"not an image"},
+    )
+    r = build_record("202301004-赵六.docx", docx, __import__("re").compile(DEFAULT_ID_RE))
+    assert r.parse_note == ""
+    assert "正文内容" in r.text
+
+
+def test_docx_oversize_media_skipped_with_note(tmp_path):
+    """单图 >20MB → 跳过并留 parse_note 提示（磁盘护栏）。"""
+    from app.engine.tools import parse_zip as pz
+
+    big = b"\x89PNG\r\n\x1a\n" + b"\x00" * (pz._MEDIA_MAX_BYTES + 64)
+    docx = make_docx_with_media(tmp_path / "big.docx", media={"word/media/image1.png": big})
+    r = build_record("202301005-钱七.docx", docx, __import__("re").compile(DEFAULT_ID_RE))
+    assert _media_files(tmp_path) == []            # 未落盘
+    assert "内嵌图" in r.parse_note                # 留痕提示
+    assert "正文内容" in r.text
+
+
+def test_docx_media_total_cap_stops_extraction(tmp_path, monkeypatch):
+    """单文档 media 总量 >100MB → 停止提取（护栏常量可 monkeypatch 便于测试）。"""
+    from app.engine.tools import parse_zip as pz
+
+    monkeypatch.setattr(pz, "_MEDIA_TOTAL_MAX", 10)   # 总量上限压到 10 字节
+    docx = make_docx_with_media(tmp_path / "many.docx", media={
+        "word/media/image1.png": b"0123456789ab",
+        "word/media/image2.png": b"0123456789ab",
+    })
+    r = build_record("202301006-孙八.docx", docx, __import__("re").compile(DEFAULT_ID_RE))
+    assert len(_media_files(tmp_path)) <= 1
+    assert "内嵌图" in r.parse_note
+
+
+def test_docx_media_absent_when_python_docx_missing_semantics(tmp_path):
+    """无 word/ 包结构的伪 docx → 提取返回空、不抛异常（尽力解析不中断）。"""
+    from app.engine.tools.parse_zip import _extract_docx_media
+
+    fake = tmp_path / "fake.docx"
+    fake.write_bytes(b"not a zip at all")
+    assert _extract_docx_media(str(fake), str(tmp_path)) == []
+
+
+# ==================== v0.1.1 Step 11：.doc 老格式（FR-V011-03）====================
+DOC_FALLBACK_NOTE = "格式:doc(markitdown无法解析,建议另存为docx)"
+# Word 97-2003 OLE2 CFB 文件头（签名门判据；桩文件需带此前缀才进入转换路径）
+OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _make_real_doc(tmp_path, name="legacy.doc"):
+    """用本机 soffice 生成一份真实 .doc（无 soffice 时返回 None 供 skipif）。"""
+    import shutil
+    import subprocess
+
+    soffice = shutil.which("soffice") or (
+        r"C:\Program Files\LibreOffice\program\soffice.exe"
+        if __import__("os").path.isfile(r"C:\Program Files\LibreOffice\program\soffice.exe") else None
+    )
+    if not soffice:
+        return None
+    from docx import Document
+
+    src_docx = tmp_path / "_gen.docx"
+    doc = Document()
+    doc.add_paragraph("软件工程实验一报告：本实验完成需求分析与用例设计，仓库地址 gitee.com/zhangsan/se-lab")
+    doc.save(str(src_docx))
+    outdir = tmp_path / "_gen"
+    outdir.mkdir(exist_ok=True)
+    subprocess.run([soffice, "--headless", "--convert-to", "doc:MS Word 97",
+                    "--outdir", str(outdir), str(src_docx)],
+                   capture_output=True, timeout=120)
+    produced = outdir / "_gen.doc"
+    if not produced.is_file():
+        return None
+    dst = tmp_path / name
+    dst.write_bytes(produced.read_bytes())
+    return str(dst)
+
+
+def test_doc_fake_bytes_rejected_by_signature_gate(tmp_path):
+    """伪造 .doc（无 OLE2 也无 OOXML）→ 签名门直接落兜底，不调用转换工具。
+
+    必要性（实测）：soffice 对任意字节可能「转换成功」并把原字节当正文吐出；
+    若不加签名门，损坏 .doc 会绕过兜底被判可解析（AC-V011-03 判据失效）。
+    """
+    src = tmp_path / "fake.doc"
+    src.write_bytes(b"this is plain text, definitely not a word document")
+    r = build_record("202301015-蒋十七.doc", src, __import__("re").compile(DEFAULT_ID_RE))
+    assert r.parse_note == DOC_FALLBACK_NOTE
+    assert r.text == ""
+
+
+def test_doc_fallback_when_no_converter(tmp_path, monkeypatch):
+    """两工具都不可用（monkeypatch which→None）→ 兜底文案原样保留、不抛异常。
+
+    兜底路径不依赖外部工具，必须始终执行（testing-strategy §1.3 纪律）。
+    """
+    from app.engine.tools import parse_zip as pz
+
+    monkeypatch.setattr(pz.shutil, "which", lambda name: None)
+    monkeypatch.setattr(pz, "_SOFFICE", None)
+    monkeypatch.setattr(pz, "_SOFFICE_ABS", None)
+    src = tmp_path / "broken.doc"
+    src.write_bytes(b"not a real doc either")
+    r = build_record("202301007-周九.doc", str(src), __import__("re").compile(DEFAULT_ID_RE))
+    assert r.parse_note == DOC_FALLBACK_NOTE
+    assert r.text == ""
+    assert r.fmt_tag == "格式:doc"
+    from app.engine.tools.doc_status import is_capped, doc_status
+
+    assert doc_status(r, "", "编程类", "不联网") == "格式未解析"
+    assert is_capped("格式未解析", "不联网") is True
+
+
+def test_doc_corrupt_with_converter_falls_back(tmp_path, monkeypatch):
+    """损坏 .doc + 两只转换工具都可用 → 仍兜底、不抛异常（签名门挡住伪造文件）。"""
+    from app.engine.tools import parse_zip as pz
+
+    # 故意不 monkeypatch 工具（本机有 antiword/soffice）——靠 OLE2 签名门拒绝
+    src = tmp_path / "corrupt.doc"
+    src.write_bytes(b"\x00\x01\x02 garbage bytes")
+    r = build_record("202301008-吴十.doc", src, __import__("re").compile(DEFAULT_ID_RE))
+    assert r.parse_note == DOC_FALLBACK_NOTE
+    assert r.text == ""
+
+
+@pytest.mark.skipif(
+    __import__("shutil").which("antiword") is None,
+    reason="本机无 antiword（成功路径用例跳过；兜底路径另有用例始终执行）",
+)
+def test_doc_via_antiword_text_and_url(tmp_path):
+    """antiword 可用（真实工具）→ 正文非空、fmt_tag=格式:doc、仓库链接提取到。"""
+    real = _make_real_doc(tmp_path)
+    if real is None:
+        pytest.skip("本机无 soffice，无法生成真实 .doc 素材（成功路径用例跳过）")
+    r = build_record("202301009-郑十一.doc", real, __import__("re").compile(DEFAULT_ID_RE))
+    assert r.text.strip()
+    assert "格式未解析" not in r.parse_note
+    assert r.fmt_tag == "格式:doc"
+    assert r.urls and "gitee.com/zhangsan/se-lab" in r.urls[0]
+
+
+def _make_stub_script(tmp_path, stem: str, body: str) -> str:
+    """造可执行桩：写 <stem>.py + <stem>.bat（bat 用 venv python 直跑，避开文件关联）。
+
+    bat 内容按 GBK 写入：Windows cmd 按系统代码页读批处理，而 venv 路径可能含中文
+    （本项目路径 `D:\\桌面\\毕业设计\\...`），UTF-8 写入会「系统找不到指定的路径」。
+    """
+    import sys
+
+    py = tmp_path / f"{stem}.py"
+    py.write_text(body, encoding="utf-8")
+    bat = tmp_path / f"{stem}.bat"
+    bat.write_text(f'@"{sys.executable}" "{py}" %*\r\n', encoding="gbk")
+    return str(bat)
+
+
+def test_doc_antiword_path_with_monkeypatched_stub(tmp_path, monkeypatch):
+    """antiword 路可单测：假 antiword 输出正文（GBK 编码，覆盖字节安全解码分支）。
+
+    不依赖本机 antiword：假脚本把预置 GBK 文本写到 stdout。
+    """
+    payload = "软件工程实验一报告：仓库地址 https://gitee.com/stu/anti"
+    stub = _make_stub_script(
+        tmp_path, "fake_antiword",
+        "import sys\n"
+        f"sys.stdout.buffer.write({payload!r}.encode('gbk'))\n",
+    )
+    from app.engine.tools import parse_zip as pz
+
+    monkeypatch.setattr(pz, "_ANTIWORD", stub)
+    src = tmp_path / "stub_anti.doc"
+    src.write_bytes(OLE2_MAGIC + b"fake doc bytes")
+    r = build_record("202301012-陈十四.doc", str(src), __import__("re").compile(DEFAULT_ID_RE))
+    assert "软件工程实验一报告" in r.text          # GBK 字节被正确解码（不出现乱码）
+    assert r.fmt_tag == "格式:doc"
+    assert "格式未解析" not in r.parse_note
+    assert r.urls == ["https://gitee.com/stu/anti"]
+
+
+def test_doc_antiword_failure_falls_through_to_soffice(tmp_path, monkeypatch):
+    """antiword 返回空/失败 → 自动降级 soffice 路（不直接判兜底）。"""
+    from docx import Document
+
+    staged = tmp_path / "_s2.docx"
+    doc = Document()
+    doc.add_paragraph("降级路径正文：https://gitee.com/stu/fallback")
+    doc.save(str(staged))
+
+    fail_anti = _make_stub_script(tmp_path, "fail_antiword", "raise SystemExit(9)\n")
+    conv = _make_stub_script(
+        tmp_path, "conv",
+        "import shutil, sys\n"
+        "args = sys.argv[1:]\n"
+        "outdir = args[args.index('--outdir') + 1]\n"
+        f"shutil.copyfile(r'{staged}', outdir + '/conv.docx')\n",
+    )
+    from app.engine.tools import parse_zip as pz
+
+    monkeypatch.setattr(pz, "_ANTIWORD", fail_anti)
+    monkeypatch.setattr(pz, "_SOFFICE", conv)
+    src = tmp_path / "fallback.doc"
+    src.write_bytes(OLE2_MAGIC + b"fake doc bytes")
+    r = build_record("202301013-褚十五.doc", str(src), __import__("re").compile(DEFAULT_ID_RE))
+    assert "降级路径正文" in r.text
+    assert r.urls == ["https://gitee.com/stu/fallback"]
+
+
+def test_doc_via_soffice_conversion(tmp_path, monkeypatch):
+    """antiword 不可用、soffice 可用（真实工具）→ 转 docx 解析（正文 + 链接）。"""
+    real = _make_real_doc(tmp_path)
+    if real is None:
+        pytest.skip("本机无 soffice，无法生成真实 .doc 素材（成功路径用例跳过）")
+    from app.engine.tools import parse_zip as pz
+
+    monkeypatch.setattr(pz, "_ANTIWORD", None)              # 强制走 soffice 路
+    r = build_record("202301010-王十二.doc", real, __import__("re").compile(DEFAULT_ID_RE))
+    assert r.text.strip()
+    assert "格式未解析" not in r.parse_note
+    assert r.fmt_tag == "格式:doc"
+    assert r.urls and "gitee.com/zhangsan/se-lab" in r.urls[0]
+
+
+def test_doc_renamed_docx_parsed_as_ooxml(tmp_path, monkeypatch):
+    """后缀 .doc 但实为 OOXML 容器（WPS/Word 另存改名，实测李海琦案例）→ 按 docx 链路解析。
+
+    不依赖 antiword/soffice：即便两者都不可用也必须能解析（这是实测数据的主路径）。
+    """
+    from docx import Document
+
+    from app.engine.tools import parse_zip as pz
+
+    # 构造含仓库链接的 docx，再改名为 .doc
+    doc = Document()
+    doc.add_paragraph("软件工程实验一报告正文，仓库地址：https://gitee.com/lihaiqi/se-lab")
+    real = tmp_path / "202301014-卫十六.doc"
+    doc.save(str(real))
+    monkeypatch.setattr(pz, "_ANTIWORD", None)
+    monkeypatch.setattr(pz, "_SOFFICE", None)
+
+    r = build_record("202301014-卫十六.doc", real, __import__("re").compile(DEFAULT_ID_RE))
+    assert "软件工程实验一报告正文" in r.text
+    assert r.fmt_tag == "格式:doc"
+    assert "格式未解析" not in r.parse_note
+    assert r.urls == ["https://gitee.com/lihaiqi/se-lab"]
+
+
+def test_doc_soffice_path_with_monkeypatched_stub(tmp_path, monkeypatch):
+    """soffice 路可单测：用假 soffice 脚本产出 docx，验证走 docx 解析（含链接提取）。
+
+    不依赖本机 LibreOffice（CI/他机可跑）：假脚本把预置 docx 复制成 <outdir>/<stem>.docx。
+    """
+    from docx import Document
+
+    staged = tmp_path / "_staged.docx"
+    doc = Document()
+    doc.add_paragraph("软件工程实验报告正文，仓库：https://gitee.com/stu/proj")
+    doc.save(str(staged))
+
+    fake_soffice = _make_stub_script(
+        tmp_path, "fake_soffice",
+        "import shutil, sys\n"
+        "args = sys.argv[1:]\n"
+        "outdir = args[args.index('--outdir') + 1]\n"
+        f"shutil.copyfile(r'{staged}', outdir + '/analytic.docx')\n",
+    )
+    from app.engine.tools import parse_zip as pz
+
+    monkeypatch.setattr(pz, "_ANTIWORD", None)
+    monkeypatch.setattr(pz, "_SOFFICE", fake_soffice)
+    src = tmp_path / "stub.doc"
+    src.write_bytes(OLE2_MAGIC + b"fake doc bytes")
+    r = build_record("202301011-冯十三.doc", str(src), __import__("re").compile(DEFAULT_ID_RE))
+    assert "软件工程实验报告正文" in r.text
+    assert r.urls == ["https://gitee.com/stu/proj"]
+    assert "格式未解析" not in r.parse_note

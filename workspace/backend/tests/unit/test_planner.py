@@ -52,6 +52,33 @@ OK_TEXT = (
 BAD_NOTE_MARK = "文档无文本"  # 损坏 docx 的 parse_note 标记（假 LLM 故障注入判据）
 
 
+def _docx_bytes_with_media(text: str, media: dict[str, bytes]) -> bytes:
+    """python-docx 造 docx 后手工塞 word/media/*（模拟学生报告里的内嵌截图）。"""
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph(text)
+    buf = io.BytesIO()
+    doc.save(buf)
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue())) as src, zipfile.ZipFile(out, "w") as dst:
+        for zi in src.infolist():
+            dst.writestr(zi.filename, src.read(zi))
+        for name, blob in media.items():
+            dst.writestr(name, blob)
+    return out.getvalue()
+
+
+_PNG_1PX = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+    b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
+# 正文 ≥800 字（不含任何 URL）——用来落在「有报告·无仓库地址」这一档
+LONG_NO_URL_TEXT = OK_TEXT * 14
+
+
 # ---------- 构造素材 ----------
 def _docx_bytes(text: str) -> bytes:
     """python-docx 内存构造一份 docx（正文单段落）。"""
@@ -232,6 +259,118 @@ class TestTrajectory:
         assert snap["done"] == 3 and snap["total"] == 3
         assert snap["current_sid"] is None
         assert [f["sid"] for f in snap["failures"]] == [S_BAD]
+
+
+# ---------- v0.1.1 Step 9：内嵌图 → 图片描述 URL 回灌 → 重判（FR-V011-01） ----------
+class TestImageUrlReflowRejudge:
+    def _code_batch(self, db, zip_path):
+        """建编程类契约批次（仓库维度判定只在编程类走）。"""
+        batch = _make_batch(db, zip_path)
+        contract = db.query(ScoringContract).filter(ScoringContract.batch_id == batch.id).one()
+        contract.assignment_type = "编程类"
+        db.commit()
+        return batch
+
+    def test_rejudge_when_image_desc_yields_repo_url(self, unit_db, fake_llm, tmp_path):
+        """正文无 URL + vision 描述含 gitee 链接 → 轨迹两次 doc_status，最终「报告+仓库(未核验)」。
+
+        AC-V011-01 马林峰形态：报告完整但正文没写仓库地址，地址只出现在内嵌截图里。
+        """
+        db, _ = unit_db
+        zip_path = _write_zip(tmp_path, {
+            f"{S_OK}-张三.docx": _docx_bytes_with_media(
+                LONG_NO_URL_TEXT, {"word/media/image1.png": _PNG_1PX}
+            ),
+        })
+        batch = self._code_batch(db, zip_path)
+
+        def stub_understand(image_paths, context_text):
+            return "图为运行截图，浏览器地址栏显示 https://gitee.com/malinfeng/se-lab 仓库主页"
+
+        trace: list[dict] = []
+        run_batch_plan(batch.id, db, PlanServices(trace=trace, understand_images=stub_understand))
+
+        steps = [t["step"] for t in trace if t["step"] != "progress"]
+        assert steps == [
+            "parse_zip", "doc_status", "repo_check", "image_understand",
+            "doc_status", "score_one", "grade", "batch_done",
+        ]
+        ds_steps = [t for t in trace if t["step"] == "doc_status"]
+        assert len(ds_steps) == 2
+        assert "rejudge" not in ds_steps[0]                # 原判无标记
+        assert ds_steps[1].get("rejudge") is True          # 重判标记
+
+        g = db.query(Grade).join(Student, Grade.student_id == Student.id).one()
+        assert g.doc_status == "报告+仓库(未核验)"
+        assert g.status == "done" and g.base_only is False
+        assert g.abnormal_notes is None                     # 正常态不进复核清单
+
+    def test_rejudge_absent_when_text_has_url(self, unit_db, fake_llm, tmp_path):
+        """正文已有 URL → 即使有图也不重判（轨迹仍只有一次 doc_status，无行为变更）。"""
+        db, _ = unit_db
+        text_with_url = LONG_NO_URL_TEXT + "\n仓库：https://gitee.com/zs/demo"
+        zip_path = _write_zip(tmp_path, {
+            f"{S_OK}-张三.docx": _docx_bytes_with_media(
+                text_with_url, {"word/media/image1.png": _PNG_1PX}
+            ),
+        })
+        batch = self._code_batch(db, zip_path)
+
+        trace: list[dict] = []
+        run_batch_plan(
+            batch.id, db,
+            PlanServices(trace=trace,
+                         understand_images=lambda p, c: "图里有些截图，看不到地址"),
+        )
+        assert len([t for t in trace if t["step"] == "doc_status"]) == 1
+        g = db.query(Grade).join(Student, Grade.student_id == Student.id).one()
+        assert g.doc_status == "报告+仓库(未核验)"          # 由正文 URL 直接判定，非重判
+
+    def test_rejudge_absent_when_image_desc_has_no_url(self, unit_db, fake_llm, tmp_path):
+        """有图但描述无 URL → 不重判；无 URL 长报告最终判「有报告·无仓库地址」但不封顶。"""
+        db, _ = unit_db
+        zip_path = _write_zip(tmp_path, {
+            f"{S_OK}-张三.docx": _docx_bytes_with_media(
+                LONG_NO_URL_TEXT, {"word/media/image1.png": _PNG_1PX}
+            ),
+        })
+        batch = self._code_batch(db, zip_path)
+
+        trace: list[dict] = []
+        run_batch_plan(
+            batch.id, db,
+            PlanServices(trace=trace,
+                         understand_images=lambda p, c: "图为一张运行结果截图，无地址信息"),
+        )
+        assert len([t for t in trace if t["step"] == "doc_status"]) == 1
+        g = db.query(Grade).join(Student, Grade.student_id == Student.id).one()
+        assert g.doc_status == "有报告·无仓库地址"
+        assert g.base_only is False                        # 不封顶（Step 10 解耦生效）
+        assert g.machine_score == 85                        # 假 LLM 分数保留
+        assert g.abnormal_notes and "有报告·无仓库地址" in g.abnormal_notes  # 仍进复核
+
+    def test_uncapped_abnormal_status_keeps_llm_score_end_to_end(self, unit_db, fake_llm, tmp_path):
+        """端到端：编程类·无 URL·长报告 → 判定异常但不封顶，机器分 = 假 LLM 的 85。"""
+        db, _ = unit_db
+        zip_path = _write_zip(tmp_path, {f"{S_OK}-张三.docx": _docx_bytes(LONG_NO_URL_TEXT)})
+        batch = self._code_batch(db, zip_path)
+
+        trace: list[dict] = []
+        run_batch_plan(batch.id, db, PlanServices(trace=trace))
+        g = db.query(Grade).join(Student, Grade.student_id == Student.id).one()
+        assert g.doc_status == "有报告·无仓库地址"
+        assert g.machine_score == 85 and g.base_only is False
+
+    def test_short_report_no_url_still_capped_end_to_end(self, unit_db, fake_llm, tmp_path):
+        """端到端对照：编程类·无 URL·短报告 → 仍封顶 60（v0.1.0 行为不变）。"""
+        db, _ = unit_db
+        zip_path = _write_zip(tmp_path, {f"{S_OK}-张三.docx": _docx_bytes(OK_TEXT)})
+        batch = self._code_batch(db, zip_path)
+
+        run_batch_plan(batch.id, db, PlanServices())
+        g = db.query(Grade).join(Student, Grade.student_id == Student.id).one()
+        assert g.doc_status == "有报告·无仓库"
+        assert g.machine_score == 60 and g.base_only is True
 
 
 # ---------- Grade 状态与失败隔离（FR-12） ----------

@@ -7,7 +7,8 @@
                                               格式未解析 / 仅仓库URL / 仅图片 / 内容极少 / 内容不相关
   category_status(status_args, atype, rec)    品类追加判定（注册表 dict，按 assignment_type 查）
   doc_status(rec, text, assignment_type, repo_check, topic_kws)  组合入口（兼容签名）
-  is_normal(status, mode)                     按 mode 判正常态
+  is_normal(status, mode)                     按 mode 判正常态（决定是否进复核清单）
+  is_capped(status, mode)                     按 mode 判是否封顶基础分（v0.1.1 与判定态解耦）
 
 repo_check 必须显式传 '联网' / '不联网' / '报告类'（坑 #20：禁用布尔——
 41 份批次实测事故：布尔误传导致全员误判「仓库不可达」封顶）。
@@ -23,6 +24,17 @@ repo_check 必须显式传 '联网' / '不联网' / '报告类'（坑 #20：禁�
   非正常（封顶基础分 → 异常标注、整行高亮）：
     仅仓库URL / 仅图片 / 格式未解析 / 内容极少 / 内容不相关   ← 通用集
     有报告·无仓库 / 有报告·仅主页 / 有报告·仓库不可达          ← 编程类追加
+  非正常但**不封顶**（v0.1.1 FR-V011-02：异常进复核清单，但按报告质量正常打分）：
+    有报告·无仓库地址   ← 编程类·不联网，且报告原始篇幅达「中等」及以上（见下）
+
+「有报告·无仓库地址」的判别口径（v0.1.1，2026-11-20 实测校正）：
+  编程类·不联网 + 无 repo 无 homepage 时，按 length_tier(text_len) 再拆两档：
+    中等/充实（原始 text_len ≥800）→ 有报告·无仓库地址（不封顶）
+    简短/空  （原始 text_len <800） → 有报告·无仓库（封顶）
+  ★ 阈值口径必须是**原始 text_len（含 URL/HTML 噪声）**，不是 strip_to_body 后的
+    中文字符数。实测依据：批次 26 覃祯獒 text_len=2823、剥净后中文仅 746，
+    若用中文字符数判则会继续误封顶，与「报告完整、仅漏地址」的事实相反。
+    阈值复用 length_tier 一处（改阈值只改该函数，判定语义自动跟随）。
 
 三个判定陷阱（实战踩过，勿回退——移植自 skill docstring）：
   1. 用【中文字符数】判「有没有写报告」，不用字符长度。cn<10 ⇒ 没写。
@@ -45,6 +57,13 @@ NORMAL_REPORT = {'有报告', '有报告(+仓库)'}      # 报告类 正常态
 
 # repo_check 合法模式枚举（坑 #20：显式枚举，禁布尔）
 REPO_CHECK_MODES = ('联网', '不联网', '报告类')
+
+# v0.1.1 FR-V011-02：非正常但**不封顶**的判定档（唯一例外集，is_capped 单源用）
+# 「有报告·无仓库地址」= 报告成立但漏写仓库地址：进复核清单提示老师核对，不压基础分。
+_NOT_CAPPED = {'有报告·无仓库地址'}
+
+# 篇幅达「中等」及以上的档位（length_tier 返回值口径）——用于「报告是否实质成立」
+_SUBSTANTIAL_TIERS = {'中等', '充实'}
 
 
 def strip_to_body(text) -> str:
@@ -161,8 +180,14 @@ def _code_category_status(status_args, rec) -> str:
 
     联网模式读 rec['repo'].pullable（由 check_repos.py 回填）；v0.1 联网核查不实现，
     该分支保留以对齐 skill 行为（测试用桩字段验证）。
+
+    v0.1.1（FR-V011-02）：'不联网' 的「无仓库无主页」末支再按报告篇幅拆两档——
+    正文原始 text_len 达「中等」及以上 → '有报告·无仓库地址'（非正常但不封顶）；
+    「简短/空」→ 保持 '有报告·无仓库'（非正常且封顶，v0.1.0 行为）。
+    text_len 缺失（既有调用方/旧测试未传）按 0 处理 → 落封顶档，行为与 v0.1.0 一致。
     """
     mode = status_args['repo_check']  # 已由 doc_status 校验为显式枚举
+    text_len = status_args.get('text_len', 0)   # v0.1.1：原始正文长度（含噪声，length_tier 同口径）
     has_repo = bool(rec.get('url'))           # 真仓库 owner/repo
     has_home = bool(rec.get('homepage'))      # 仅个人主页（非仓库）
 
@@ -178,6 +203,9 @@ def _code_category_status(status_args, rec) -> str:
             return '报告+仓库(未核验)'          # 正常态：存在即视为有代码佐证（FR-10）
         if has_home:
             return '有报告·仅主页'
+        # 末支拆档（FR-V011-02）：篇幅达标 ⇒ 报告实质成立，仅漏地址 ⇒ 不封顶
+        if length_tier(text_len) in _SUBSTANTIAL_TIERS:
+            return '有报告·无仓库地址'
         return '有报告·无仓库'
     # mode == '报告类'：编程类不该出现此组合，按报告类口径兜底
     return '有报告(+仓库)' if (has_repo or has_home) else '有报告'
@@ -215,7 +243,10 @@ def doc_status(rec, text, assignment_type='报告类', repo_check='不联网', t
         return base
 
     # —— 2) 品类追加判定（注册表）——
-    status_args = {'text': text, 'repo_check': mode}
+    # text_len：v0.1.1 判定细分依据（原始正文长度，含 URL/HTML 噪声；取记录字段，
+    # 缺省 0 → 落封顶档，与 v0.1.0 行为一致——既有直接调 category_status 的用例不破）
+    text_len = get('text_len', 0)
+    status_args = {'text': text, 'repo_check': mode, 'text_len': text_len}
     cat = category_status(
         status_args, assignment_type,
         {'url': get('url'), 'homepage': get('homepage'), 'repo': get('repo')},
@@ -228,11 +259,15 @@ def doc_status(rec, text, assignment_type='报告类', repo_check='不联网', t
 
 
 def is_normal(status, mode='不联网') -> bool:
-    """该 status 是否为「正常态」（可继续加分；非正常 → 封顶基础分）。
+    """该 status 是否为「正常态」（可继续加分；非正常 → 进复核清单、写异常标注）。
 
     mode 必须显式传 '联网' / '不联网' / '报告类'（坑 #20：禁布尔）。
     移植自 skill doc_status.py L169-176 行为基准；skill 旧 require_repo 布尔参数
     不移植——布尔隐含正是坑 #20 根因，一律显式枚举。
+
+    ★ v0.1.1 语义**不变**（review/statistics 依赖本谓词的口径）：
+      「有报告·无仓库地址」仍是 False（非正常，进复核清单）。
+      是否需要封顶基础分请看 is_capped()——两者已解耦。
     """
     mode = _require_mode(mode)
     if mode == '联网':
@@ -240,6 +275,26 @@ def is_normal(status, mode='不联网') -> bool:
     if mode == '不联网':
         return status in NORMAL_NC
     return status in NORMAL_REPORT
+
+
+def is_capped(status, mode='不联网') -> bool:
+    """该 status 是否**触发封顶**（score_one 据此强制 score=base_score、base_only=True）。
+
+    v0.1.1 FR-V011-02 新增：把「判定态」与「封顶态」拆成两个正交谓词。
+    定义单源：封顶集 = 该 mode 下的非正常集 **减去** _NOT_CAPPED（不封顶的非正常档）。
+      ⇒ `not is_normal(status, mode) and status not in _NOT_CAPPED`
+    这样无需另建映射表，与 is_normal 的关系自解释、不会两套口径漂移。
+
+    三 mode 结果（封顶 = 非正常 且 非「有报告·无仓库地址」）：
+      联网  ：正常 {报告+仓库}；其余非正常一律封顶（联网不产出 '有报告·无仓库地址'）
+      不联网：正常 {报告+仓库, 报告+仓库(未核验)}；'有报告·无仓库地址' 不封顶，其余非正常封顶
+      报告类：正常 {有报告, 有报告(+仓库)}；其余非正常一律封顶（报告类不判仓库维度）
+
+    边界（已单测确认）：报告类/联网 mode 下若误传 '有报告·无仓库地址'，返回 False
+    （不被当作封顶态）——该档语义本身就是「不封顶」，跨 mode 误传也不该反过来封顶。
+    """
+    mode = _require_mode(mode)
+    return (not is_normal(status, mode)) and status not in _NOT_CAPPED
 
 
 def _rec_getter(rec):
