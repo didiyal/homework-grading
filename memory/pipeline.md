@@ -12,4 +12,7 @@
 | P-011 | new 流程上传竞态修补：batchIdRef+串行链+地址保持 new（散批+MySQL 死锁 1213） | ZCode 指派 | ✅ 完成（agent 实施，PM 验收：178 passed+浏览器 6 轮连发实测同批次） | workspace/frontend/（commit 见 git log） | #440；用户实测反馈驱动；孤儿批次 13~24 已清 |
 | P-012 | 用户实测两修：全员误标异常（base_only 权威判定统一前后端）+ done 批次进度 0/0 回填（P-007） | ZCode 亲修 | ✅ 完成（178 passed+API 验证 77/77+异常分布 6/2/1） | workspace/backend+frontend | #440；异常判定口径=base_only 单源 |
 | P-013 | 用户需求：StepBar v2（done 全步可点+绿标色）+ 单生作业下载端点/按钮 | ZCode 亲修 | ✅ 完成（178 passed+API 200+浏览器截图验收） | workspace/（commit 0f7179d） | #440；docs 同步 CHANGELOG/ROADMAP/checklist/pitfalls |
+| P-015 | v0.1.1 文档落档：product 增量（FR/AC-V011）+ development 五份（架构增量/Step9~14/76基线/发布清单/降耦清单）+ CONTRIBUTING 补丁落位规则 | ZCode 亲做 | ✅ 完成（PM 自做文档；一致性自检 + 链接核验通过） | docs/product/v0.1.1/ + docs/development/v0.1.1/ + 6 处同步 | 2026-11-20；降耦审查前端 6 类/后端 5 类，含 9 项「明确不做」防过度抽取 |
+| P-016 | v0.1.1 判定精化三合一（内嵌图 vision + 判定细分封顶解耦 + .doc 解析，Step 9~11） | 待派 | 待命 | workspace/backend/app/engine/{tools,llm,planner}/ + tests | 一卡做完，三件交叉（重判依赖 is_capped、soffice 路复用 media 提取）；验收 AC-V011-01~03 + 原 178 不降级 |
+| P-017 | v0.1.1 降耦重构（Step 12，P0×5 + P1×6） | 待派 | 待命 | workspace/frontend/src/{api,hooks,shared,components}/ + backend/app/{repo,constants}.py | 必须单独一轮（不与功能改动交织）；验收：原 178 断言零修改 + tsc + build + 六页实测；逐项见 refactor-plan.md |
 | P-009 | release-checklist 收口（v0.1.0 发布） | 待派 | 待命 | docs/development/v0.1.0/release-checklist.md | 前置：P-007 修复 + E2E 全链路（含契约 PUT 真 LLM） |

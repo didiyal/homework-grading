@@ -20,7 +20,7 @@ docs/
     vX.Y.0/{product-overview, functional-requirements, acceptance-criteria}.md
   development/           开发交付（技术实现，按每个版本含补丁）
     current.md           当前工作版本
-    vX.Y.Z/{task-breakdown, testing-strategy, release-checklist}.md
+    vX.Y.Z/{architecture, task-breakdown, testing-strategy, release-checklist}.md
   academic/              毕业设计特有材料（开题报告 / 任务书 / 论文提纲）
 ```
 
@@ -30,6 +30,7 @@ docs/
 
 ## 当前状态
 
+- 2026-11-20：**v0.1.0 已发布**（tag `v0.1.0` → `aea40d3`，已推 GitHub）；转入 **v0.1.1 判定精化 + 降耦**。v0.1.1 文档落档：product 增量（FR-V011-01~03 / AC-V011-01~03）+ development 五份（架构增量 / Step 9~14 / 76 份测试基线 / 发布清单 / 降耦清单）。
 - 2026-11-16：后端全量实现+真批改 E2E 通过（#373）；后端架构审查通过（P1 批次列表/删除/重命名补卡已拍板）；frontend-design.md 落档（antd 5.29.3 + pro-components 2.8.10，五页映射）。协作态见 `../memory/`。
 - 2026-11-12：development/v0.1.0 四份文档完成（architecture / task-breakdown / testing-strategy / release-checklist）；引擎定 Pydantic AI（D-17）。product 三件套已定稿（FR×23 / AC×18，含 D-16 评审修订）。协作态见 `../memory/`。
 - 2026-11-12：docs 骨架建立（参照 ctgu-models 四层体系 + 毕设扩展 academic/ 与 decision-log）。
@@ -37,11 +38,27 @@ docs/
 
 ## 产品需求文档
 
+**v0.1.1（进行中，增量）**
+
+- [v0.1.1 增量](product/v0.1.1/delta-v0.1.1.md) —— 内嵌图 vision / 判定细分 / .doc 解析（未列出的行为仍按 v0.1.0）
+
+**v0.1.0（已发布，tag `v0.1.0`）**
+
 - [产品概述](product/v0.1.0/product-overview.md)
 - [功能需求](product/v0.1.0/functional-requirements.md)
 - [验收标准](product/v0.1.0/acceptance-criteria.md)
 
 ## 开发交付资料
+
+**v0.1.1（进行中）**
+
+- [架构增量](development/v0.1.1/architecture.md)
+- [任务拆解 Step 9~14](development/v0.1.1/task-breakdown.md)
+- [降耦清单](development/v0.1.1/refactor-plan.md)
+- [测试策略（76 份基线）](development/v0.1.1/testing-strategy.md)
+- [发布检查清单](development/v0.1.1/release-checklist.md)
+
+**v0.1.0（已发布）**
 
 - [架构设计](development/v0.1.0/architecture.md)
 - [前端设计](development/v0.1.0/frontend-design.md)

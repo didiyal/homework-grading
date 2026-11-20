@@ -1,4 +1,4 @@
-# board — 当前态看板（覆盖式快照，2026-11-16）
+# board — 当前态看板（覆盖式快照，2026-11-20）
 
 > 整体重写、不追加历史。本文件 ≤100 行。历史看 pipeline.md 与 archive/。
 
@@ -8,7 +8,7 @@
 
 ## 当前阶段
 
-**v0.1.0 前后端全量完成 → 转入「E2E 收口 + Step9 回归 + 任务书/开题推进」**。
+**v0.1.0 已发布（tag `v0.1.0` → `aea40d3`，已推 GitHub）→ v0.1.1「判定精化 + 降耦」文档已定稿，待拆实施卡**。
 
 ## 角色分工（2026-11-12 用户定，长期）
 
@@ -22,23 +22,41 @@
 
 ## 里程碑
 
-- [x] 需求挖掘 5 轮问答，19 条决策落档 decision-log（D-01~D-19a，2026-11-11~15）
+- [x] 需求挖掘 5 轮问答，19 条决策落档 decision-log（D-01~D-19a）
 - [x] docs 四层体系 + memory 协作区 + AgentMemory 总库登记
-- [x] v0.1.0 范围定稿（skill 界面化）+ 引擎架构（固定计划 Agent 循环，D-13）
-- [x] product 三件套（FR×23/AC×18，含 D-16 评审修订）
-- [x] development 五份（architecture/task-breakdown/testing-strategy/release-checklist/frontend-design）
-- [x] 任务书两字段草稿（课题概述对齐导师口径 + 文献 15 篇双路核实）
-- [x] 科研工具链就绪（paper-search-pro 满血 + 中文三件套 + pubscholar 渠道）
-- [x] 后端 Step 0~7 全量 + E2E 真批改 11 项全通（#373，152→166 tests）
-- [x] 后端架构审查（P0 修补卡已实施验收：批次 list/delete/rename + 自动对账）
+- [x] product 三件套 v0.1.0（FR×23 / AC×18）+ development 五份（含 frontend-design）
+- [x] 后端 Step 0~8 全量 + E2E 真批改 11 项全通（#373）
 - [x] 前端六页全量 + 浏览器实测（#389，antd 5.29.3 + pro-components 2.8.10）
+- [x] **v0.1.0 交付**：76 份真实批次 E2E（~20 分钟 0 失败）+ 用户实测驱动 7 张修补卡全验收 + 178 测试基线
+- [x] **v0.1.0 发布**：打 tag `v0.1.0`、推送 GitHub（SSH 通道：HTTPS 443 被阻断）
+- [x] **v0.1.1 文档落档**：product 增量（FR/AC-V011）+ development 五份 + 降耦清单（P-015）
+- [ ] v0.1.1 Step 9~11：判定精化三合一（P-016）
+- [ ] v0.1.1 Step 12：降耦重构（P-017）
+- [ ] v0.1.1 Step 13~14：发布收口（.env.example / 根 README / downgrade 演练 / dist 部署）+ 76 份锚点反填
 - [ ] 用户提交任务书（材料已备）
-- [ ] 开题报告（academic/ 下一步，从 PRD+文献提炼）
-- [ ] v0.1.0 收口：P-007 修复 → E2E 全链路 → Step9 41 份回归 → release-checklist
+- [ ] 开题报告（academic/ 下一步，从 PRD + 文献提炼）
+
+## v0.1.1 六项方向（ROADMAP 定稿）
+
+1. docx 内嵌图提取走 vision（马林峰 10 张截图含仓库地址）
+2. 判定细分「有报告·无仓库地址」+ **判定态与封顶态解耦**（`is_capped` 第三态）
+3. `.doc` 老格式解析（antiword → soffice 两级）
+4. 公共组件降耦（前端 6 项 / 后端 5 项 / 明确不做 9 项）
+5. 发布收口（v0.1.0 六项欠账）
+6. 回归锚点更新（41 份 → 76 份双栏）
 
 ## 下一步
 
-1. P-007 后端小卡（done 批次 progress 0/0，半天内）→ 指派 agent。
-2. v0.1.0 E2E 全链路（前端六页 × 真后端，含契约 PUT 真 LLM）→ release-checklist 收口。
-3. Step9 41 份实测回归（P-008，需老师真实提交包与花名册）。
+1. 拆 **P-016**（Step 9~11 一卡）：指派 agent → PM 验收 AC-V011-01~03 + 原 178 不降级。
+2. 拆 **P-017**（Step 12 降耦，单独一轮）：验收 = 原断言零修改 + tsc + build + 六页实测。
+3. PM 自做 Step 13~14（发布收口 + 锚点反填），再打 tag `v0.1.1`。
 4. 任务书提交 + 开题报告（可指派 agent 初稿，负责人审）。
+
+## 环境与约束（速查）
+
+- MySQL：`mysql+pymysql://grading:***@47.112.114.139:3306/grading_v01`（root 另备）
+- LLM：Ark 端点 + `LLM_DISABLE_THINKING=true`（D-19a：思考链吃满 token 致 JSON 截断）
+- uvicorn **必须 `--workers 1`**（进程内 `_ACTIVE` 防双开 + daemon 线程）
+- 零鉴权 + CORS `*` **仅限内网**
+- `projectTest/` 2.3G 老师真实数据，**不动**
+- TodoTimer 权威 = WPF Debug 版 `panel` 子命令（`--tag 毕业设计`）

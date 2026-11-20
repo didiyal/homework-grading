@@ -26,10 +26,8 @@ docs/
   CONTRIBUTING.md           本文件
   product/
     current.md              → 当前工作大版本
-    vX.Y.0/
-      product-overview.md
-      functional-requirements.md
-      acceptance-criteria.md
+    vX.Y.0/                 大版本：product-overview / functional-requirements / acceptance-criteria
+    vX.Y.Z/                 已发布大版本之后的补丁：delta-vX.Y.Z.md（只放增量，声明取代关系）
   development/
     current.md              → 当前工作版本
     vX.Y.Z/
@@ -37,11 +35,16 @@ docs/
       task-breakdown.md
       testing-strategy.md
       release-checklist.md
+      refactor-plan.md      可选：重构/降耦专项清单（逐项 file:line 证据 + 不做清单 + 分级）
   academic/                 毕设材料（开题报告 / 任务书 / 论文提纲等）
 ```
 
-- **product 每个大版本 3 文件**：概述 / 功能需求 / 验收标准；补丁（v0.1.x）的产品内容并入所属大版本目录，不单独建 product 目录。
-- **development 每版 4 文件**：架构设计 / 任务拆解 / 测试策略 / 发布检查清单（每个版本含补丁各建一目录）。architecture.md 是毕设论文「系统设计与实现」章节的素材源，与代码实现同步更新。
+- **product 每个大版本 3 文件**：概述 / 功能需求 / 验收标准。
+- **补丁（v0.1.x）的产品内容落位规则**（2026-11-20 v0.1.1 起生效）：
+  - 大版本**未打 tag 发布前**：补丁内容并入该大版本目录（`product/vX.Y.0/`），追加 FR/AC 编号。
+  - 大版本**已打 tag 发布后**：后续补丁若含**用户可见行为变化**，单建 `product/vX.Y.Z/`，只放增量文件（`delta-vX.Y.Z.md`），头部声明「未列出的行为仍按 `../vX.Y.0/` 执行」，并对每条变更显式标注「取代 FR/AC-旧编号」。
+  - 理由：已发布版本的契约目录是 tag 对应物的历史记录，追改会让 tag 与文档不再一一对应；补丁若只是内部重构（用户不可见），**不进 product 层**，只记 development 与 CHANGELOG。
+- **development 每版若干文件**：架构设计 / 任务拆解 / 测试策略 / 发布检查清单（每个版本含补丁各建一目录）。补丁目录的 architecture.md 只写相对上一版的**增量**，不重抄完整架构。architecture.md 是毕设论文「系统设计与实现」章节的素材源，与代码实现同步更新。
 - 历史版本目录**保留不删**；新版本照此同构补齐。
 - `current.md` ×2 + `README.md` 当前版本号保持一致。
 

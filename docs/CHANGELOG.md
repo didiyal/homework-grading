@@ -7,6 +7,8 @@
 ### 进行中
 
 - 2026-11-20 **规划** v0.1.1 判定精化：docx 内嵌图走 vision / 判定细分「有报告·无仓库地址」/ .doc 老格式解析 / 发布收口（README+env.example+回滚演练）/ 回归锚点更新为 76 份基线。依据：用户实测 76 份批次 + PM 逐个复核 7 位异常学生
+- 2026-11-20 **文档** v0.1.1 product 增量 + development 四件套落档：新建 `product/v0.1.1/delta-v0.1.1.md`（FR-V011-01~03 / AC-V011-01~03，逐条声明取代的旧编号；v0.1.0 已 tag 发布故不追改其契约）；新建 `development/v0.1.1/`（architecture 增量含判定态与封顶态解耦设计、task-breakdown Step 9~14、testing-strategy 76 份双栏锚点、release-checklist 含 v0.1.0 六项欠账、refactor-plan 降耦清单）
+- 2026-11-20 **审查** 前后端耦合度专项审查（前端 6 页 2757 行 + 后端 38 文件，结论全部带 file:line 证据）：前端 6 类重复（3 页逐字重复的批次状态 effect、22 处错误文案、导出逻辑两份、轮询双启动路径与双 2000、错误码逃逸断言、重命名同文件两遍）；后端 5 类（同名 404 函数两份 + 5 处手写、RFC5987 构造两份、materials dict 两份、`"running"` 字面量散落 6 处、storage data 根三处）。抽出 refactor-plan.md，含 6 项 P0 + 6 项 P1 与 **9 项「明确不做」**（防过度抽取：三套状态 Tag 枚举域不同、`AntdApp.useApp()` 受 AntD 上下文限制、ProTable 两套泛型、上传串行链是事故防线等）
 - 2026-11-20 **发布** v0.1.0 打 tag 并推送 GitHub（github.com/didiyal/homework-grading）
 
 ## v0.1.0 - 2026-11-20（已发布）
