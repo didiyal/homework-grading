@@ -15,30 +15,21 @@
 """
 from __future__ import annotations
 
-from urllib.parse import quote
-
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.constants import SCORE_MAX, SCORE_MIN
 from app.db import get_db
 from app.errors import AppError
 from app.models import Grade, GradeRevision, Submission
+from app.repo import get_grade_or_404
+from app.services.file_response import attachment_response
 from app.services.review import batch_rows, parse_notes, review_reason, review_rows
 from app.services.storage import resolve_data_path
 
 router = APIRouter(prefix="/api", tags=["results"])
-
-# 人工分合法区间（FR-20 校验口径：0-100，越界 AppError 400）
-SCORE_MIN, SCORE_MAX = 0, 100
-
-
-def _grade_or_404(db: Session, grade_id: int) -> Grade:
-    grade = db.get(Grade, grade_id)
-    if grade is None:
-        raise AppError("grade_not_found", f"评分记录不存在: {grade_id}", status_code=404)
-    return grade
 
 
 def _grade_to_row(grade: Grade) -> dict:
@@ -103,7 +94,7 @@ def patch_grade(grade_id: int, payload: GradePatchIn, db: Session = Depends(get_
     - Grade.final_score / comment 即时更新（导出与结果页取 final_score，FR-22 生效）；
     - 分数越界（pydantic ge/le 之外再显式拦 None 情形）→ AppError 400。
     """
-    grade = _grade_or_404(db, grade_id)
+    grade = get_grade_or_404(db, grade_id)
 
     if payload.new_score is None and payload.new_comment is None:
         raise AppError(
@@ -186,7 +177,7 @@ def download_submission(grade_id: int, db: Session = Depends(get_db)) -> FileRes
     - 文件名含中文（雨课堂原文件名），RFC 5987 filename* 编码（同 export.py 口径）；
     - 文件丢失（手动清理/中断）→ 404 submission_file_missing（前端提示重传材料）。
     """
-    grade = _grade_or_404(db, grade_id)
+    grade = get_grade_or_404(db, grade_id)
     sub = (
         db.query(Submission)
         .filter(Submission.student_id == grade.student_id)
@@ -207,15 +198,5 @@ def download_submission(grade_id: int, db: Session = Depends(get_db)) -> FileRes
             status_code=404,
         )
 
-    download_name = path.name
     ascii_fallback = f"submission-{grade.student.sid}{path.suffix}"
-    return FileResponse(
-        path,
-        headers={
-            # RFC 5987：filename* 编码 UTF-8 文件名；filename 给 ASCII 兜底
-            "Content-Disposition": (
-                f"attachment; filename=\"{ascii_fallback}\"; "
-                f"filename*=UTF-8''{quote(download_name)}"
-            ),
-        },
-    )
+    return attachment_response(path, ascii_fallback=ascii_fallback)

@@ -22,14 +22,13 @@
  *   → onFinish 返回 true → next() 进下一步；
  * - 最后一步不传 per-step onFinish → 总 onFinish 接收全表单值（含 ack）。
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
   App as AntdApp,
   Alert,
   Button,
   Descriptions,
   Result,
-  Spin,
   Tag,
   Typography,
 } from 'antd'
@@ -44,8 +43,11 @@ import {
 } from '@ant-design/pro-components'
 import { useNavigate, useParams } from 'react-router-dom'
 import StepBar from '../components/StepBar'
-import { get, post, put } from '../api/client'
-import type { BatchDetail, Contract, DimensionOverride } from '../api/types'
+import PageState from '../components/PageState'
+import { confirmContract, getContract, putContract } from '../api/contracts'
+import { useBatchStatus } from '../hooks/useBatchStatus'
+import { errText } from '../shared/errorMessage'
+import type { Contract, DimensionOverride } from '../api/types'
 
 /** 契约表单值（三步合并后的总表单值） */
 interface ContractFormValues {
@@ -97,58 +99,47 @@ export default function ContractPage() {
   // stepsRef 不需要：submitter.render 已给 step
 
   // 批次状态（StepBar done 全步可点判定用；拉取失败不影响主流程）
-  const [batchStatus, setBatchStatus] = useState<string | null>(null)
-  useEffect(() => {
-    void (async () => {
-      try {
-        const data = await get<BatchDetail>(`/api/batches/${id}`)
-        setBatchStatus(data.status)
-      } catch {
-        // 忽略：StepBar 退化为仅前序可点
-      }
-    })()
-  }, [id])
+  const { status: batchStatus } = useBatchStatus(id)
 
-  useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      try {
-        const data = await get<Contract>(`/api/contracts/${id}`)
-        if (cancelled) return
-        setContract(data)
-        if (data.confirmed_by_teacher) setConfirmed(true)
-      } catch (err) {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : '加载契约失败')
-      } finally {
-        if (!cancelled) setLoading(false)
-      }
-    })()
-    return () => {
-      cancelled = true
+  /** 拉契约（回显 + 已确认态）；失败进 loadError（error 态「重试」复调本函数） */
+  const loadContract = useCallback(async () => {
+    setLoading(true)
+    setLoadError(null)
+    try {
+      const data = await getContract(id)
+      setContract(data)
+      if (data.confirmed_by_teacher) setConfirmed(true)
+    } catch (err) {
+      setLoadError(errText(err, '加载契约失败'))
+    } finally {
+      setLoading(false)
     }
   }, [id])
 
+  useEffect(() => {
+    void loadContract()
+  }, [loadContract])
+
   if (loading) {
-    return (
-      <PageContainer header={{ title: '契约配置' }}>
-        <Spin tip="正在加载契约…" style={{ display: 'block', margin: '80px auto' }} />
-      </PageContainer>
-    )
+    return <PageState title="契约配置" state="loading" spinnerTip="正在加载契约…" />
   }
   if (loadError) {
     return (
-      <PageContainer header={{ title: '契约配置' }}>
+      <PageState
+        title="契约配置"
+        state="error"
+        error={loadError}
+        onRetry={() => void loadContract()}
+      >
         <StepBar batchId={id} current="contract" status={batchStatus} />
-        <Typography.Paragraph type="danger">{loadError}</Typography.Paragraph>
-        <Button onClick={() => window.location.reload()}>重试</Button>
-      </PageContainer>
+      </PageState>
     )
   }
 
   // 已确认态：显式 Result；「重新配置」重走 PUT → 后端自动重置确认门
   if (confirmed && !merged) {
     return (
-      <PageContainer header={{ title: '契约配置' }}>
+      <PageState title="契约配置" state="content">
         <StepBar batchId={id} current="contract" status={batchStatus} />
         <Result
           status="success"
@@ -167,7 +158,7 @@ export default function ContractPage() {
             </Button>,
           ]}
         />
-      </PageContainer>
+      </PageState>
     )
   }
 
@@ -175,7 +166,7 @@ export default function ContractPage() {
   const runMerge = async (values: Partial<ContractFormValues>): Promise<boolean> => {
     setMerging(true)
     try {
-      const data = await put<Contract>(`/api/contracts/${id}`, {
+      const data = await putContract(id, {
         assignment_type: values.assignment_type ?? '报告类',
         severity: values.severity ?? '宽松',
         base_score: values.base_score ?? 60,
@@ -186,7 +177,7 @@ export default function ContractPage() {
       message.success('合并契约已生成，请核对')
       return true
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '合并契约生成失败')
+      message.error(errText(err, '合并契约生成失败'))
       return false
     } finally {
       setMerging(false)
@@ -227,14 +218,14 @@ export default function ContractPage() {
           })
           if (!ok) return false
           try {
-            await post(`/api/contracts/${id}/confirm`)
+            await confirmContract(id)
             message.success('契约已确认')
             setConfirmed(true)
             setMerged(null)
             setCurrent(0)
             return true
           } catch (err) {
-            message.error(err instanceof Error ? err.message : '确认失败')
+            message.error(errText(err, '确认失败'))
             return false
           }
         }}

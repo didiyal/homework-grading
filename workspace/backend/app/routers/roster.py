@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.engine.tools.roster import parse_roster
-from app.errors import AppError
-from app.models import Roster, RosterStudent
+from app.models import RosterStudent
+from app.repo import get_roster_or_404
 from app.services.reconciliation import reconcile
 from app.services.storage import resolve_data_path
 
@@ -23,9 +23,7 @@ router = APIRouter(prefix="/api", tags=["roster"])
 @router.get("/rosters/{roster_id}")
 def get_roster(roster_id: int, db: Session = Depends(get_db)) -> dict:
     """名单预览（FR-05）：total + students 列表（学号/姓名，花名册行序）。"""
-    roster = db.get(Roster, roster_id)
-    if roster is None:
-        raise AppError("roster_not_found", f"花名册不存在: {roster_id}", status_code=404)
+    roster = get_roster_or_404(db, roster_id)
 
     # 解析 xlsx（缺列/空表抛 FR-03 口径的 400）
     rows = parse_roster(resolve_data_path(roster.file_path))

@@ -35,7 +35,6 @@ import {
   App as AntdApp,
   Button,
   Popconfirm,
-  Spin,
   Tooltip,
   Typography,
   Upload,
@@ -44,18 +43,16 @@ import type { UploadChangeParam, UploadFile } from 'antd/es/upload'
 import { PageContainer, ProCard } from '@ant-design/pro-components'
 import { useNavigate, useParams } from 'react-router-dom'
 import StepBar from '../components/StepBar'
-import { del, get, post, upload } from '../api/client'
-import type {
-  BatchDetail,
-  CreateBatchResult,
-  DeleteMaterialResult,
-  UploadResult,
-} from '../api/types'
+import PageState from '../components/PageState'
+import { createBatch, getBatch } from '../api/batches'
+import { deleteMaterial, uploadMaterial } from '../api/uploads'
+import type { MaterialKind } from '../api/uploads'
+import { errText } from '../shared/errorMessage'
+import type { UploadResult } from '../api/types'
 
 /** 三材料槽位配置：端点/accept/大小上限/文案（§4 校验口径） */
 interface Slot {
-  key: 'assignment' | 'submissions' | 'roster'
-  endpoint: '/api/uploads/assignment' | '/api/uploads/submissions' | '/api/uploads/roster'
+  key: MaterialKind
   accept: string
   label: string
   hint: string
@@ -67,7 +64,6 @@ interface Slot {
 const SLOTS: Slot[] = [
   {
     key: 'assignment',
-    endpoint: '/api/uploads/assignment',
     accept: '.docx,.pdf,.md,.txt',
     label: '作业要求',
     hint: 'docx / pdf / md / txt 单文件',
@@ -76,7 +72,6 @@ const SLOTS: Slot[] = [
   },
   {
     key: 'submissions',
-    endpoint: '/api/uploads/submissions',
     accept: '.zip',
     label: '学生提交包',
     hint: 'zip 单包（包内文件名尽力解析「学号-姓名」）',
@@ -85,7 +80,6 @@ const SLOTS: Slot[] = [
   },
   {
     key: 'roster',
-    endpoint: '/api/uploads/roster',
     accept: '.xlsx',
     label: '花名册',
     hint: 'xlsx 单文件（学号、姓名两列）',
@@ -154,7 +148,7 @@ export default function UploadPage() {
       setLoading(true)
       setLoadError(null)
       try {
-        const data = await get<BatchDetail>(`/api/batches/${bid}`)
+        const data = await getBatch(bid)
         setBatchName(data.name)
         setBatchStatus(data.status)
         // 后端已有材料 → fileList 保持 undefined（槽位显示「已上传」+ 可删除）；
@@ -165,7 +159,7 @@ export default function UploadPage() {
           roster: data.materials.roster ? undefined : [],
         })
       } catch (err) {
-        setLoadError(err instanceof Error ? err.message : '加载批次信息失败')
+        setLoadError(errText(err, '加载批次信息失败'))
       } finally {
         setLoading(false)
       }
@@ -189,11 +183,11 @@ export default function UploadPage() {
       if (!batchId) return
       setDeleting((prev) => ({ ...prev, [slot.key]: true }))
       try {
-        await del<DeleteMaterialResult>(`/api/uploads/${batchId}/${slot.key}`)
+        await deleteMaterial(batchId, slot.key)
         message.success(`${slot.label}已删除，可重新上传`)
         await loadBatch(batchId)
       } catch (err) {
-        message.error(err instanceof Error ? err.message : `${slot.label}删除失败`)
+        message.error(errText(err, `${slot.label}删除失败`))
       } finally {
         setDeleting((prev) => ({ ...prev, [slot.key]: false }))
       }
@@ -230,7 +224,7 @@ export default function UploadPage() {
         ? (batchIdRef.current ?? undefined)
         : (batchId ?? undefined)
       try {
-        const data = await upload<UploadResult>(slot.endpoint, file, targetBatchId)
+        const data: UploadResult = await uploadMaterial(slot.key, file, targetBatchId)
         // new 流程首传成功：把真实 batch_id 写进 ref（权威值）。不 replaceState
         // 换地址——方案 A1，地址栏保持 /batches/new/upload 直到门闩 navigate
         // 进契约页（那次重挂载无害），避免路由 key 变化掐断在途上传。
@@ -246,7 +240,7 @@ export default function UploadPage() {
         }
       } catch (err) {
         // 415 格式 / 413 大小 / 404 批次不存在 → 统一中文透出
-        message.error(err instanceof Error ? err.message : `${slot.label}上传失败`)
+        message.error(errText(err, `${slot.label}上传失败`))
         throw err
       }
     },
@@ -366,21 +360,20 @@ export default function UploadPage() {
     )
   }
 
-  // —— 三态：加载 / 错误 / 正常 ——
+  // —— 三态：加载 / 错误 / 正常（快速返回分支收敛到 components/PageState） ——
   if (loading) {
-    return (
-      <PageContainer header={{ title: '上传材料' }}>
-        <Spin tip="正在加载批次信息…" style={{ display: 'block', margin: '80px auto' }} />
-      </PageContainer>
-    )
+    return <PageState title="上传材料" state="loading" spinnerTip="正在加载批次信息…" />
   }
   if (loadError) {
     return (
-      <PageContainer header={{ title: '上传材料' }}>
+      <PageState
+        title="上传材料"
+        state="error"
+        error={loadError}
+        onRetry={() => batchId && void loadBatch(batchId)}
+      >
         <StepBar batchId={isNew ? 'new' : id} current="upload" status={batchStatus} />
-        <Typography.Paragraph type="danger">{loadError}</Typography.Paragraph>
-        <Button onClick={() => batchId && void loadBatch(batchId)}>重试</Button>
-      </PageContainer>
+      </PageState>
     )
   }
 
@@ -416,12 +409,10 @@ export default function UploadPage() {
             setConfirming(true)
             try {
               // POST /api/batches 门闩：后端再校验一次三材料路径齐备（缺哪项报哪项）
-              await post<CreateBatchResult>('/api/batches', {
-                batch_id: establishedBatchId,
-              })
+              await createBatch(establishedBatchId)
               navigate(`/batches/${establishedBatchId}/contract`)
             } catch (err) {
-              message.error(err instanceof Error ? err.message : '进入契约配置失败')
+              message.error(errText(err, '进入契约配置失败'))
             } finally {
               setConfirming(false)
             }

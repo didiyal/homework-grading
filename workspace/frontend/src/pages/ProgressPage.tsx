@@ -1,14 +1,14 @@
 /**
  * 页 3 批改进度页（frontend-design.md §4）：
- * - POST start（Modal.confirm）→ 显式 setInterval(2000) 轮询 GET progress
- *   （组件卸载必须 clearInterval，useRef 持句柄）；
+ * - POST start（Modal.confirm）→ hooks/usePolling 轮询 GET progress
+ *   （卸载 clearInterval 由 hook 内部统一负责，§3 红线不放松）；
  * - Progress 总进度 + Statistic（完成/失败）→ ProTable 学生状态 Tag +
  *   失败独立卡（error_message Typography.Text(danger)）→
  *   done 时 Result(success) + CTA 去改分/去统计；
  * - 页内 Tab 展示对账三分组（GET reconciliation：present/missing/extra 三列）；
  * - 403 contract_not_confirmed → 引导跳契约页；409 → message.warning。
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   App as AntdApp,
   Button,
@@ -27,7 +27,10 @@ import { PageContainer, ProCard } from '@ant-design/pro-components'
 import { ArrowRightOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useNavigate, useParams } from 'react-router-dom'
 import StepBar from '../components/StepBar'
-import { get, post } from '../api/client'
+import { getProgress, getReconciliation, startBatch } from '../api/batches'
+import { usePolling, DEFAULT_POLL_INTERVAL_MS } from '../hooks/usePolling'
+import { ErrorCode } from '../shared/constants'
+import { errText, isApiErrorCode } from '../shared/errorMessage'
 import type {
   Progress as ProgressData,
   ProgressFailure,
@@ -67,56 +70,47 @@ export default function ProgressPage() {
   // 403 contract_not_confirmed：引导跳契约页
   const [needContract, setNeedContract] = useState(false)
 
-  // 轮询句柄（卸载必须 clearInterval——§3 红线）
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  // 首个 tick 是否已收尾（成功或失败都算）。原实现的两段错误口径：
+  // 首帧失败 → startError 红字；此后（手动刷新/轮询中）失败 → message 提示。
+  // 用 ref 保留该分界，避免把失败文案改道（纯重构行为零变更）。
+  const firstTickDoneRef = useRef(false)
 
-  const stopPolling = useCallback(() => {
-    if (timerRef.current !== null) {
-      clearInterval(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
+  /**
+   * 轮询（A4）：原实现有两条启动路径——startPolling（stop → 拉一次 → setInterval）
+   * 与首进 effect 自己 setInterval（漏 stopPolling 前置、首拉与 pollOnce 重复、
+   * 拉到非 running 不停表）；2000 毫秒硬编码三处。现统一由 usePolling 承载：
+   * - 取数经端点层 getProgress；非 running 自停；失败自停（防请求风暴）；
+   * - 卸载 clearInterval 由 hook 内部统一负责（§3 红线不放松）；
+   * - autoStartOnMount：进入页面即拉首帧，若批次已在跑则继续轮询（接管语义）。
+   */
+  const { start: startPolling, refresh: refreshProgress } = usePolling(
+    () => getProgress(id),
+    {
+      autoStartOnMount: true,
+      shouldContinue: (data) => data.status === 'running',
+      onData: (data) => {
+        firstTickDoneRef.current = true
+        setProgress(data)
+      },
+      onError: (err) => {
+        // 首次取数失败 → 红字（原首进 effect 的 catch 口径）；
+        // 之后的失败（手动「刷新」或轮询中）→ message（原 pollOnce 口径）。
+        if (firstTickDoneRef.current) {
+          message.error(errText(err, '进度获取失败'))
+        } else {
+          firstTickDoneRef.current = true
+          setStartError(errText(err, '进度获取失败'))
+        }
+      },
+    },
+  )
 
-  /** 拉一次进度；done/failed/interrupted 时停轮询 */
-  const pollOnce = useCallback(async () => {
-    try {
-      const data = await get<ProgressData>(`/api/batches/${id}/progress`)
-      setProgress(data)
-      if (data.status !== 'running') {
-        stopPolling()
-      }
-    } catch (err) {
-      // 轮询失败不打断页面（网络抖动），停表避免风暴；用户可手动刷新
-      stopPolling()
-      message.error(err instanceof Error ? err.message : '进度获取失败')
-    }
-  }, [id, message, stopPolling])
-
-  /** 启动轮询：先清旧表，立即拉一次，再挂 2s 定时器（§3 显式 setInterval(2000)） */
-  const startPolling = useCallback(() => {
-    stopPolling()
-    void pollOnce()
-    timerRef.current = setInterval(() => void pollOnce(), 2000)
-  }, [pollOnce, stopPolling])
-
-  // 首次进入：拉对账；若批次已在跑（后端 status=running）自动开始轮询
+  // 进入页面拉对账（一次；失败不阻塞主流程，Tab 内空态兜底）
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
-        const data = await get<ProgressData>(`/api/batches/${id}/progress`)
-        if (cancelled) return
-        setProgress(data)
-        if (data.status === 'running') {
-          timerRef.current = setInterval(() => void pollOnce(), 2000)
-        }
-      } catch (err) {
-        if (!cancelled) setStartError(err instanceof Error ? err.message : '进度获取失败')
-      }
-    })()
-    void (async () => {
-      try {
-        const data = await get<Reconciliation>(`/api/batches/${id}/reconciliation`)
+        const data = await getReconciliation(id)
         if (!cancelled) setRecon(data)
       } catch {
         // 对账失败不阻塞主流程（Tab 内空态兜底）
@@ -124,9 +118,8 @@ export default function ProgressPage() {
     })()
     return () => {
       cancelled = true
-      stopPolling() // 卸载必须 clearInterval
     }
-  }, [id, pollOnce, stopPolling])
+  }, [id])
 
   /** 发起批改：Modal.confirm → POST start → 开始轮询 */
   const handleStart = () => {
@@ -143,20 +136,20 @@ export default function ProgressPage() {
         setStartError(null)
         setNeedContract(false)
         try {
-          await post(`/api/batches/${id}/start`)
+          await startBatch(id)
           message.success('批改已开始')
           startPolling()
         } catch (err) {
-          const apiErr = err as Error & { code?: string }
-          if (apiErr.code === 'contract_not_confirmed') {
+          // 错误码判定走编译期受保护的 isApiErrorCode（消灭 `as Error & {code?}` 逃逸断言）
+          if (isApiErrorCode(err, ErrorCode.contractNotConfirmed)) {
             // 403：契约未确认 → 引导跳契约页
             setNeedContract(true)
-          } else if (apiErr.code === 'batch_already_running') {
+          } else if (isApiErrorCode(err, ErrorCode.batchAlreadyRunning)) {
             // 409：已在跑 → 警告并直接接管轮询
             message.warning('批次已在批改中，已为你接管进度')
             startPolling()
           } else {
-            setStartError(apiErr.message)
+            setStartError(errText(err, '发起批改失败'))
           }
         } finally {
           setStarting(false)
@@ -276,7 +269,9 @@ export default function ProgressPage() {
               </Space>
               <Space>
                 {isRunning ? (
-                  <Tag color="processing">批改进行中（每 2 秒自动刷新）</Tag>
+                  <Tag color="processing">
+                    批改进行中（每 {DEFAULT_POLL_INTERVAL_MS / 1000} 秒自动刷新）
+                  </Tag>
                 ) : null}
                 {!isRunning ? (
                   <Button
@@ -292,7 +287,7 @@ export default function ProgressPage() {
                         : '开始批改'}
                   </Button>
                 ) : null}
-                <Button icon={<ReloadOutlined />} onClick={() => void pollOnce()}>
+                <Button icon={<ReloadOutlined />} onClick={() => void refreshProgress()}>
                   刷新
                 </Button>
               </Space>

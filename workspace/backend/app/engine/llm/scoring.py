@@ -16,6 +16,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.constants import BASE_SCORE_DEFAULT
 from app.engine.llm.provider import call_llm
 
 
@@ -117,7 +118,7 @@ def score_one(
     兜底（FR-17，代码强制）：capped=True ⇒ score=base_score 且 base_only=True，
     与 LLM 输出无关；capped=False ⇒ 采用 LLM 输出；score 超界 clamp 0-100。
     """
-    base_score = int(contract_dict.get("base_score", 60) or 60)
+    base_score = int(contract_dict.get("base_score", BASE_SCORE_DEFAULT) or BASE_SCORE_DEFAULT)
     severity = str(contract_dict.get("severity") or "适中")
     merged_policy = str(contract_dict.get("merged_policy") or "（契约缺失：按通用标准评分，基础分 %d）" % base_score)
 

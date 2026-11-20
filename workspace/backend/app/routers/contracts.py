@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.engine.llm.contract_merge import DEFAULT_BASE_SCORE, DEFAULT_SEVERITY, merge_contract
 from app.errors import AppError
-from app.models import Batch, ScoringContract
+from app.models import ScoringContract
+from app.repo import get_batch_or_404
 
 router = APIRouter(prefix="/api/contracts", tags=["contracts"])
 
@@ -53,20 +54,13 @@ def _contract_to_dict(c: ScoringContract) -> dict:
     }
 
 
-def _get_or_404(db: Session, batch_id: int) -> Batch:
-    batch = db.get(Batch, batch_id)
-    if batch is None:
-        raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
-    return batch
-
-
 @router.put("/{batch_id}")
 def put_contract(batch_id: int, form: ContractFormIn, db: Session = Depends(get_db)) -> dict:
     """编辑/更新契约：存表单 → LLM 合并 → 存 merged_policy/dimension_overrides。
 
     任何一次 PUT 都重置确认门（契约变更需重新确认，FR-09 门语义）。
     """
-    _get_or_404(db, batch_id)
+    get_batch_or_404(db, batch_id)
 
     # 参数校验：严厉度与作业性质枚举（base_score 由 pydantic ge/le 管）
     if form.severity not in _SEVERITIES:
@@ -110,7 +104,7 @@ def put_contract(batch_id: int, form: ContractFormIn, db: Session = Depends(get_
 @router.get("/{batch_id}")
 def get_contract(batch_id: int, db: Session = Depends(get_db)) -> dict:
     """读取契约（含 dimension_overrides）；从未配置过时返回未确认的默认契约。"""
-    _get_or_404(db, batch_id)
+    get_batch_or_404(db, batch_id)
     contract = db.query(ScoringContract).filter(ScoringContract.batch_id == batch_id).first()
     if contract is None:
         # 未配置：返回默认值占位（前端据此渲染表单初值），confirmed=false
@@ -135,7 +129,7 @@ def confirm_contract(batch_id: int, db: Session = Depends(get_db)) -> dict:
 
     契约尚未配置（无 merged_policy）时不可确认——没有可确认的内容。
     """
-    _get_or_404(db, batch_id)
+    get_batch_or_404(db, batch_id)
     contract = db.query(ScoringContract).filter(ScoringContract.batch_id == batch_id).first()
     if contract is None or not (contract.merged_policy or "").strip():
         raise AppError("contract_not_ready", "契约尚未生成，请先保存契约配置", status_code=400)

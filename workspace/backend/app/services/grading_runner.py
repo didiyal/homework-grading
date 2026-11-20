@@ -16,6 +16,7 @@ import threading
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.constants import BatchStatus
 from app.db import SessionLocal
 from app.engine.planner.fixed import (
     PlanServices,
@@ -26,6 +27,7 @@ from app.engine.planner.fixed import (
 )
 from app.errors import AppError
 from app.models import Batch, Student
+from app.repo import get_batch_or_404
 
 logger = logging.getLogger("grading.runner")
 
@@ -33,7 +35,7 @@ logger = logging.getLogger("grading.runner")
 # 用户拍板重批语义：解析修复/契约调整后全量重跑。run_batch_plan 入口先清本批
 # 旧 Grade 再全量重批（幂等），重批安全；改分留痕 GradeRevision 随 Grade 级联清空，
 # 重批会覆盖人工分——前端按钮以 Modal.confirm 明确提示）
-STARTABLE = ("pending", "interrupted", "done")
+STARTABLE = BatchStatus.STARTABLE
 
 # 进程内运行中的批次（batch_id → Thread）：防同进程双开；重启后自然清空
 _ACTIVE: dict[int, threading.Thread] = {}
@@ -73,9 +75,7 @@ def start_batch(
     - session_factory：线程会话工厂（测试注入与夹具同库的 sessionmaker；
       None = 生产 SessionLocal）。
     """
-    batch = db.get(Batch, batch_id)
-    if batch is None:
-        raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
+    batch = get_batch_or_404(db, batch_id)
 
     from app.models import ScoringContract
 
@@ -101,7 +101,9 @@ def start_batch(
 
     if batch.status not in STARTABLE:
         raise AppError(
-            "batch_already_running" if batch.status == "running" else "batch_not_startable",
+            "batch_already_running"
+            if batch.status == BatchStatus.RUNNING
+            else "batch_not_startable",
             f"批次当前状态为 {batch.status}，不能发起批改",
             status_code=409,
         )
@@ -113,7 +115,7 @@ def start_batch(
     factory = session_factory or SessionLocal
 
     # 先置 running 再启线程：启动前可见（restart 恢复语义也依赖库内状态）
-    batch.status = "running"
+    batch.status = BatchStatus.RUNNING
     db.commit()
 
     thread = threading.Thread(
@@ -141,17 +143,19 @@ def read_progress(db: Session, batch_id: int) -> dict:
     计数时，total 取该批 Student 数、done 取「done+failed 之外的已完成评分数」
     （即 total - missing；failures 由前端单独渲染）。
     """
-    batch = db.get(Batch, batch_id)
-    if batch is None:
-        raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
+    batch = get_batch_or_404(db, batch_id)
 
     progress = _load_progress(db, batch_id)
     student_count = len(
         db.execute(select(Student.id).where(Student.batch_id == batch_id)).all()
     )
-    if progress["total"] == 0 and batch.status in ("pending", "interrupted", "done"):
+    if progress["total"] == 0 and batch.status in (
+        BatchStatus.PENDING,
+        BatchStatus.INTERRUPTED,
+        BatchStatus.DONE,
+    ):
         progress["total"] = student_count
-    if batch.status == "done" and not progress.get("done"):
+    if batch.status == BatchStatus.DONE and not progress.get("done"):
         # 统计快照覆盖后的 done 回填：有 Submission 的学生即已批（失败行也在内，
         # 前端按 failures 明细拆分展示）。回看语义 = 整批已完成。
         progress["done"] = student_count
@@ -175,10 +179,10 @@ def recover_interrupted(session_factory: sessionmaker | None = None) -> list[int
     factory = session_factory or SessionLocal
     db = factory()
     try:
-        running = db.query(Batch).filter(Batch.status == "running").all()
+        running = db.query(Batch).filter(Batch.status == BatchStatus.RUNNING).all()
         ids = []
         for batch in running:
-            batch.status = "interrupted"
+            batch.status = BatchStatus.INTERRUPTED
             ids.append(batch.id)
         db.commit()
         if ids:

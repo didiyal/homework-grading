@@ -33,6 +33,7 @@ from typing import Any, Callable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.constants import BatchStatus, GradeStatus
 from app.engine.llm.image_understand import understand_images
 from app.engine.llm.scoring import contract_to_dict
 from app.engine.llm.scoring import score_one as _score_one
@@ -266,7 +267,7 @@ def _write_grade_done(db: Session, student: Student, rec_dict: dict,
     grade.base_only = bool(result.base_only)
     grade.doc_status = status_raw
     grade.abnormal_notes = _abnormal_notes(rec_dict, status_raw, normal)
-    grade.status = "done"
+    grade.status = GradeStatus.DONE
     grade.error_message = None
 
 
@@ -280,7 +281,7 @@ def _write_grade_failed(db: Session, student: Student, status_raw: str | None, m
     grade.base_only = False
     grade.doc_status = status_raw  # 失败前已判定的文档情况保留（复核线索）
     grade.abnormal_notes = None
-    grade.status = "failed"
+    grade.status = GradeStatus.FAILED
     grade.error_message = message
 
 
@@ -289,7 +290,7 @@ def mark_batch_failed(db: Session, batch_id: int, error: str) -> None:
     batch = db.get(Batch, batch_id)
     if batch is None:
         return
-    batch.status = "failed"
+    batch.status = BatchStatus.FAILED
     progress = _load_progress(db, batch_id)
     progress["error"] = error
     progress["current_sid"] = None
@@ -323,7 +324,7 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
             status_code=403,
         )
 
-    batch.status = "running"
+    batch.status = BatchStatus.RUNNING
     _reset_grades_and_progress(db, batch)
     db.commit()
 
@@ -360,7 +361,7 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
 
         student = students_by_sid.get(sid)
         status_raw: str | None = None
-        grade_status = "failed"
+        grade_status = GradeStatus.FAILED
         base_only = None
         score = None
         try:
@@ -415,7 +416,7 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
 
             # 步骤 6：写 Grade（机器分/最终分/依据/评语/封顶/判定/异常标注）
             _write_grade_done(db, student, rec_dict, status_raw, normal, result)
-            grade_status = "done"
+            grade_status = GradeStatus.DONE
             base_only = bool(result.base_only)
             score = int(result.score)
         except Exception as exc:  # noqa: BLE001  单生异常隔离（FR-12）：留痕后继续下一生
@@ -430,7 +431,7 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
             if student is not None:
                 _write_grade_failed(db, student, status_raw, message)
             progress["failures"].append({"sid": sid, "error": message})
-            grade_status = "failed"
+            grade_status = GradeStatus.FAILED
 
         # 该生收尾：done+1 / 清 current_sid / 轨迹 / 落库
         progress["done"] = int(progress["done"]) + 1
@@ -440,6 +441,6 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
         _step(services, "progress", done=progress["done"], total=total)
         db.commit()
 
-    batch.status = "done"
+    batch.status = BatchStatus.DONE
     db.commit()
     _step(services, "batch_done", batch_id=batch.id)

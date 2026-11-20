@@ -18,10 +18,12 @@ from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.constants import BatchStatus
 from app.db import get_db
 from app.engine.planner.fixed import parse_and_persist
 from app.errors import AppError
 from app.models import Batch, Student
+from app.repo import get_batch_or_404
 from app.services.grading_runner import read_progress, start_batch
 from app.services.storage import delete_batch_files
 
@@ -34,8 +36,8 @@ _GATE_ITEMS: list[tuple[str, str]] = [
     ("roster_path", "花名册"),
 ]
 
-# 列表端点 ?status= 的合法取值（与 Batch.status 状态机一致）
-_VALID_STATUSES = ("pending", "running", "done", "interrupted", "failed")
+# 列表端点 ?status= 的合法取值（与 Batch.status 状态机一致，单源见 constants）
+_VALID_STATUSES = BatchStatus.ALL
 
 
 class CreateBatchIn(BaseModel):
@@ -51,17 +53,19 @@ class RenameBatchIn(BaseModel):
     name: str
 
 
-def _get_batch_or_404(db: Session, batch_id: int) -> Batch:
-    batch = db.get(Batch, batch_id)
-    if batch is None:
-        raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
-    return batch
+def _materials_dict(batch: Batch) -> dict:
+    """三材料有无投影（列表行与详情共用，同 GET /{id} 口径）。"""
+    return {
+        "assignment": bool(batch.assignment_file_path),
+        "submissions": bool(batch.submissions_zip_path),
+        "roster": bool(batch.roster_path),
+    }
 
 
 @router.post("")
 def create_batch(payload: CreateBatchIn, db: Session = Depends(get_db)) -> dict:
     """建批次门闩：三材料齐备才放行（FR-04）。"""
-    batch = _get_batch_or_404(db, payload.batch_id)
+    batch = get_batch_or_404(db, payload.batch_id)
 
     missing = [label for field, label in _GATE_ITEMS if not getattr(batch, field)]
     if missing:
@@ -109,11 +113,7 @@ def list_batches(status: str | None = None, db: Session = Depends(get_db)) -> di
                 "batch_id": b.id,
                 "name": b.name,
                 "status": b.status,
-                "materials": {
-                    "assignment": bool(b.assignment_file_path),
-                    "submissions": bool(b.submissions_zip_path),
-                    "roster": bool(b.roster_path),
-                },
+                "materials": _materials_dict(b),
                 "students_count": counts.get(b.id, 0),
                 "created_at": b.created_at.isoformat() if b.created_at else None,
             }
@@ -125,18 +125,14 @@ def list_batches(status: str | None = None, db: Session = Depends(get_db)) -> di
 @router.get("/{batch_id}")
 def get_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
     """批次概览：三材料有无 + 状态（前端上传页据此置灰「开始批改」）。"""
-    batch = _get_batch_or_404(db, batch_id)
+    batch = get_batch_or_404(db, batch_id)
 
     return {
         "ok": True,
         "batch_id": batch.id,
         "name": batch.name,
         "status": batch.status,
-        "materials": {
-            "assignment": bool(batch.assignment_file_path),
-            "submissions": bool(batch.submissions_zip_path),
-            "roster": bool(batch.roster_path),
-        },
+        "materials": _materials_dict(batch),
         "created_at": batch.created_at.isoformat() if batch.created_at else None,
     }
 
@@ -144,7 +140,7 @@ def get_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
 @router.patch("/{batch_id}")
 def rename_batch(batch_id: int, payload: RenameBatchIn, db: Session = Depends(get_db)) -> dict:
     """批次重命名（页 0 操作列）：任意状态可改名——改名不影响任何批改状态与数据。"""
-    batch = _get_batch_or_404(db, batch_id)
+    batch = get_batch_or_404(db, batch_id)
 
     name = payload.name.strip()
     # 显式空串/超长检查返回 400 invalid_batch_name（pydantic 层不拦，见 RenameBatchIn 注释）
@@ -172,9 +168,9 @@ def delete_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
     - 磁盘文件（uploads/{batch_id}/ 含 _extracted、outputs/{batch_id}/ 导出件）
       由 delete_batch_files 统一清理，目录不存在静默跳过。
     """
-    batch = _get_batch_or_404(db, batch_id)
+    batch = get_batch_or_404(db, batch_id)
 
-    if batch.status == "running":
+    if batch.status == BatchStatus.RUNNING:
         raise AppError(
             "batch_already_running",
             f"批次 {batch_id} 正在批改中，禁止删除",
@@ -198,7 +194,7 @@ def parse_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
     - 名单外/无法识别（sid=''）的记录不入库，计 skipped（FR-07 口径见 planner 注释）；
     - 与固定计划共用 parse_and_persist：未走此端点直接 start 也能自动解析（幂等）。
     """
-    batch = _get_batch_or_404(db, batch_id)
+    batch = get_batch_or_404(db, batch_id)
     if not batch.submissions_zip_path:
         raise AppError("materials_missing", "批次缺少学生提交包，无法解析", status_code=400)
 
@@ -220,7 +216,7 @@ def start_batch_route(batch_id: int, db: Session = Depends(get_db)) -> dict:
     线程内用独立 Session 跑固定计划（grading_runner.start_batch），本请求立即返回
     running，前端随后轮询 progress（FR-11，2s 间隔）。
     """
-    _get_batch_or_404(db, batch_id)
+    get_batch_or_404(db, batch_id)
     result = start_batch(batch_id, db)
     return {"ok": True, **result}
 
@@ -228,6 +224,6 @@ def start_batch_route(batch_id: int, db: Session = Depends(get_db)) -> dict:
 @router.get("/{batch_id}/progress")
 def batch_progress(batch_id: int, db: Session = Depends(get_db)) -> dict:
     """进度轮询（FR-11/12/13）：状态机 + 计数 + 当前学号 + 失败清单。"""
-    _get_batch_or_404(db, batch_id)
+    get_batch_or_404(db, batch_id)
     data = read_progress(db, batch_id)
     return {"ok": True, **data}

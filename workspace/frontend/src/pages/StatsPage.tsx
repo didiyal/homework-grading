@@ -14,8 +14,10 @@ import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons'
 import { PageContainer, ProCard } from '@ant-design/pro-components'
 import { useParams } from 'react-router-dom'
 import StepBar from '../components/StepBar'
-import { downloadFile, get } from '../api/client'
-import type { BatchDetail, Stats } from '../api/types'
+import { exportBatchXlsx, getStats } from '../api/batches'
+import { useBatchStatus } from '../hooks/useBatchStatus'
+import { errText } from '../shared/errorMessage'
+import type { Stats } from '../api/types'
 
 export default function StatsPage() {
   const { id = '' } = useParams()
@@ -25,27 +27,17 @@ export default function StatsPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
 
-  // 批次状态（StepBar done 全步可点判定用；拉取失败不影响主流程）
-  const [batchStatus, setBatchStatus] = useState<string | null>(null)
-  useEffect(() => {
-    void (async () => {
-      try {
-        const data = await get<BatchDetail>(`/api/batches/${id}`)
-        setBatchStatus(data.status)
-      } catch {
-        // 忽略：StepBar 退化为仅前序可点
-      }
-    })()
-  }, [id])
+  // 批次状态（StepBar done 全步可点判定用；失败静默——见 hooks/useBatchStatus）
+  const { status: batchStatus } = useBatchStatus(id)
 
   const loadStats = useCallback(async () => {
     setLoading(true)
     setLoadError(null)
     try {
-      const data = await get<Stats>(`/api/batches/${id}/stats`)
+      const data = await getStats(id)
       setStats(data)
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '统计加载失败')
+      setLoadError(errText(err, '统计加载失败'))
     } finally {
       setLoading(false)
     }
@@ -55,15 +47,14 @@ export default function StatsPage() {
     void loadStats()
   }, [loadStats])
 
-  /** 导出 xlsx（blob → ObjectURL → a[download]，client.downloadFile 统一封装） */
+  /** 导出 xlsx（blob → ObjectURL → a[download]；文件名与 preferDisposition 收在端点层） */
   const handleExport = async () => {
     setExporting(true)
     try {
-      const name = `批改结果-${stats?.batch_name ?? `批次${id}`}.xlsx`
-      await downloadFile(`/api/batches/${id}/export.xlsx`, name)
+      await exportBatchXlsx(id, stats?.batch_name)
       message.success('已开始下载')
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '导出失败')
+      message.error(errText(err, '导出失败'))
     } finally {
       setExporting(false)
     }

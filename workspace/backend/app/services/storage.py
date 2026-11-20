@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fastapi import UploadFile
 
-from app.config import get_settings
+from app.config import data_root, get_settings
 from app.errors import AppError
 
 # 大小上限 200MB
@@ -38,6 +38,15 @@ _FIXED_BASENAME: dict[str, str] = {
 _CHUNK = 8 * 1024 * 1024
 
 
+def _data_root() -> Path:
+    """data 根绝对化（单源见 config.data_root：相对路径锚定 backend/）。
+
+    本模块的 get_settings 是模块级名字（测试 monkeypatch 此名隔离数据目录），
+    因此显式把它的结果传给 data_root，保持 patch 生效。
+    """
+    return data_root(get_settings())
+
+
 def extract_ext(filename: str | None) -> str:
     """从客户端文件名安全提取小写扩展名（含点），无扩展名返回空串。
 
@@ -50,10 +59,7 @@ def extract_ext(filename: str | None) -> str:
 
 def batch_upload_dir(batch_id: int | str) -> Path:
     """某批次的上传目录：{data_dir}/uploads/{batch_id}/（相对路径锚定 backend/）。"""
-    root = Path(get_settings().data_dir)
-    if not root.is_absolute():
-        root = Path(__file__).resolve().parent.parent.parent / root
-    return root / "uploads" / str(batch_id)
+    return _data_root() / "uploads" / str(batch_id)
 
 
 def save_upload(batch_id: int | str, kind: str, upload: UploadFile) -> str:
@@ -116,19 +122,14 @@ def resolve_data_path(rel_path: str | Path) -> Path:
     相对路径锚定 backend/ 下的 data 根（与 batch_upload_dir 同一基准）；
     已是绝对路径则原样返回（容错手工插入的数据）。
     """
-    root = Path(get_settings().data_dir)
-    if not root.is_absolute():
-        root = Path(__file__).resolve().parent.parent.parent / root
+    root = _data_root()
     p = Path(rel_path)
     return p if p.is_absolute() else root / p
 
 
 def batch_output_dir(batch_id: int | str) -> Path:
     """某批次的导出目录：{data_dir}/outputs/{batch_id}/（build_excel 的缺省落盘位）。"""
-    root = Path(get_settings().data_dir)
-    if not root.is_absolute():
-        root = Path(__file__).resolve().parent.parent.parent / root
-    return root / "outputs" / str(batch_id)
+    return _data_root() / "outputs" / str(batch_id)
 
 
 def delete_upload_file(rel_path: str | None, *, with_extracted: bool = False) -> None:

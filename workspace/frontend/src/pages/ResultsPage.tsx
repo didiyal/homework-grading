@@ -35,8 +35,11 @@ import { DownloadOutlined, EditOutlined } from '@ant-design/icons'
 import { useParams } from 'react-router-dom'
 import './ResultsPage.css'
 import StepBar from '../components/StepBar'
-import { downloadFile, get, patch } from '../api/client'
-import type { BatchDetail, ResultRow, ReviewItem, Stats } from '../api/types'
+import { exportBatchXlsx, getResults, getReview, getStats } from '../api/batches'
+import { downloadSubmissionFile, patchGrade } from '../api/grades'
+import { useBatchStatus } from '../hooks/useBatchStatus'
+import { errText } from '../shared/errorMessage'
+import type { ResultRow, ReviewItem, Stats } from '../api/types'
 
 /** 结果行状态 → 四色 Tag（§4：正常绿/异常橙/失败红/已人工改分蓝） */
 function gradeTag(row: ResultRow) {
@@ -75,18 +78,8 @@ export default function ResultsPage() {
   const [reviewLoading, setReviewLoading] = useState(false)
   const [activeTab, setActiveTab] = useState('results')
 
-  // 批次状态（StepBar done 全步可点判定用；拉取失败不影响主流程）
-  const [batchStatus, setBatchStatus] = useState<string | null>(null)
-  useEffect(() => {
-    void (async () => {
-      try {
-        const data = await get<BatchDetail>(`/api/batches/${id}`)
-        setBatchStatus(data.status)
-      } catch {
-        // 忽略：StepBar 退化为仅前序可点
-      }
-    })()
-  }, [id])
+  // 批次状态（StepBar done 全步可点判定用；失败静默——见 hooks/useBatchStatus）
+  const { status: batchStatus } = useBatchStatus(id)
 
   // 改分 ModalForm 当前编辑行（null=关闭）
   const [editing, setEditing] = useState<ResultRow | null>(null)
@@ -94,11 +87,11 @@ export default function ResultsPage() {
   const loadStats = useCallback(async () => {
     setStatsLoading(true)
     try {
-      const data = await get<Stats>(`/api/batches/${id}/stats`)
+      const data = await getStats(id)
       setStats(data)
     } catch (err) {
       // 快照失败不阻塞结果表（如批次尚未批改完），仅提示
-      message.error(err instanceof Error ? err.message : '统计快照加载失败')
+      message.error(errText(err, '统计快照加载失败'))
     } finally {
       setStatsLoading(false)
     }
@@ -107,10 +100,10 @@ export default function ResultsPage() {
   const loadReview = useCallback(async () => {
     setReviewLoading(true)
     try {
-      const data = await get<{ ok: true; review: ReviewItem[] }>(`/api/batches/${id}/review`)
-      setReview(data.review)
+      const data = await getReview(id)
+      setReview(data)
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '加载复核清单失败')
+      message.error(errText(err, '加载复核清单失败'))
       setReview([])
     } finally {
       setReviewLoading(false)
@@ -143,14 +136,14 @@ export default function ResultsPage() {
         body.new_score = values.new_score
       if (values.new_comment !== undefined && values.new_comment !== null)
         body.new_comment = values.new_comment
-      await patch(`/api/grades/${editing.grade_id}`, body)
+      await patchGrade(editing.grade_id, body)
       message.success('改分已保存（原机器分留痕可见）')
       actionRef.current?.reload() // 改分成功后表格 reload
       void loadStats() // 快照同步刷新
       return true
     } catch (err) {
       // 后端 400 score_out_of_range 等，直接透出中文 message
-      message.error(err instanceof Error ? err.message : '改分失败')
+      message.error(errText(err, '改分失败'))
       return false
     }
   }
@@ -243,19 +236,15 @@ export default function ResultsPage() {
         ),
         // 下载作业原文件（2026-11-19 用户反馈：复核时需对照原作业；
         // preferDisposition=true 用后端 Content-Disposition 的雨课堂原文件名；
-        // 404 submission_file_missing 交由 message 透出——见 downloadFile catch）
+        // 404 submission_file_missing 交由 message 透出——见 api/grades.downloadSubmissionFile）
         <a
           key="download"
           onClick={async () => {
             try {
-              await downloadFile(
-                `/api/grades/${r.grade_id}/submission-file`,
-                `${r.sid}-${r.name}`,
-                true,
-              )
+              await downloadSubmissionFile(r.grade_id, `${r.sid}-${r.name}`)
               message.success('作业文件已开始下载')
             } catch (err) {
-              message.error(err instanceof Error ? err.message : '下载失败')
+              message.error(errText(err, '下载失败'))
             }
           }}
         >
@@ -295,15 +284,14 @@ export default function ResultsPage() {
     },
   ]
 
-  /** 导出 xlsx（blob 下载，§3 二进制约定） */
+  /** 导出 xlsx（blob 下载，§3 二进制约定；文件名模板与 preferDisposition 收在端点层） */
   const handleExport = async () => {
     setExporting(true)
     try {
-      const name = `批改结果-${stats?.batch_name ?? `批次${id}`}.xlsx`
-      await downloadFile(`/api/batches/${id}/export.xlsx`, name)
+      await exportBatchXlsx(id, stats?.batch_name)
       message.success('已开始下载')
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '导出失败')
+      message.error(errText(err, '导出失败'))
     } finally {
       setExporting(false)
     }
@@ -361,12 +349,10 @@ export default function ResultsPage() {
               options={{ density: true, reload: true }}
               request={async () => {
                 try {
-                  const data = await get<{ ok: true; results: ResultRow[] }>(
-                    `/api/batches/${id}/results`,
-                  )
-                  return { data: data.results, success: true }
+                  const data = await getResults(id)
+                  return { data, success: true }
                 } catch (err) {
-                  message.error(err instanceof Error ? err.message : '加载结果失败')
+                  message.error(errText(err, '加载结果失败'))
                   return { data: [], success: false }
                 }
               }}

@@ -9,11 +9,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from app.constants import BASE_SCORE_DEFAULT
 from app.engine.llm.provider import call_llm
 
-# 表单缺省值（任务口径：缺失时用默认 宽松/60/无特征词）
+# 表单缺省值（任务口径：缺失时用默认 宽松/60/无特征词）。
+# DEFAULT_BASE_SCORE 保留原名 re-export（routers/contracts.py 按此名导入），
+# 数值单源 = app.constants.BASE_SCORE_DEFAULT。
 DEFAULT_SEVERITY = "宽松"
-DEFAULT_BASE_SCORE = 60
+DEFAULT_BASE_SCORE = BASE_SCORE_DEFAULT
 
 
 class DimensionChange(BaseModel):

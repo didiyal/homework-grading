@@ -18,9 +18,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from sqlalchemy.orm import Session
 
+from app.constants import BatchStatus
 from app.db import get_db
 from app.errors import AppError
 from app.models import Batch, Roster
+from app.repo import get_batch_or_404
 from app.services.storage import delete_upload_file, save_upload
 
 router = APIRouter(prefix="/api/uploads", tags=["uploads"])
@@ -34,16 +36,17 @@ KIND_LABEL = {
 
 
 def _get_or_create_batch(db: Session, batch_id: int | None, kind: str) -> Batch:
-    """按可选 batch_id 取批次；不传则新建 pending 批次（默认名 = 材料名+日期）。"""
+    """按可选 batch_id 取批次；不传则新建 pending 批次（默认名 = 材料名+日期）。
+
+    「不传 batch_id 则新建批次」属业务语义，保留在本 router（见 refactor-plan §B1
+    约束）；仅「batch_id 已给」分支改用 repo 的 get_batch_or_404。
+    """
     if batch_id is None:
         batch = Batch(name=f"未命名批次-{KIND_LABEL[kind]}")
         db.add(batch)
         db.flush()  # 拿到自增 id，落盘目录要用
         return batch
-    batch = db.get(Batch, batch_id)
-    if batch is None:
-        raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
-    return batch
+    return get_batch_or_404(db, batch_id)
 
 
 def _upload_and_bind(
@@ -122,9 +125,7 @@ def delete_material(batch_id: int, kind: str, db: Session = Depends(get_db)) -> 
     注意：材料删除后 Student.status（对账结果）会过期——不在此处主动重算，
     下次 parse / reconcile（start 全量重批）自动刷新。
     """
-    batch = db.get(Batch, batch_id)
-    if batch is None:
-        raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
+    batch = get_batch_or_404(db, batch_id)
 
     if kind not in KIND_LABEL:
         raise AppError(
@@ -133,7 +134,7 @@ def delete_material(batch_id: int, kind: str, db: Session = Depends(get_db)) -> 
             status_code=400,
         )
 
-    if batch.status == "running":
+    if batch.status == BatchStatus.RUNNING:
         raise AppError(
             "batch_already_running",
             f"批次 {batch_id} 正在批改中，禁止修改材料",

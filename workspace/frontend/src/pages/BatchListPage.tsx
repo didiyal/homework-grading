@@ -13,14 +13,15 @@
  * 状态列文案与色（§4）：pending 待上传 / running 批改中 / done 已完成 /
  * interrupted 已中断 / failed 批改失败。running 行禁删（后端 409 双保险）。
  */
-import { useRef, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { CheckCircleFilled, CloseCircleFilled, PlusOutlined } from '@ant-design/icons'
 import { App as AntdApp, Button, Input, Modal, Popconfirm, Space, Tag, Typography } from 'antd'
 import { PageContainer, ProTable } from '@ant-design/pro-components'
 import type { ActionType, ProColumns } from '@ant-design/pro-components'
 import dayjs from 'dayjs'
 import { useNavigate } from 'react-router-dom'
-import { del, get, patch } from '../api/client'
+import { deleteBatch, getBatchList, renameBatch } from '../api/batches'
+import { errText } from '../shared/errorMessage'
 import type { Batch, BatchStatus } from '../api/types'
 
 // 批次状态 → Tag 色/文案（前端展示口径；后端只回英文枚举）
@@ -74,6 +75,28 @@ export default function BatchListPage() {
   // 重命名弹窗当前批次（null=关闭）
   const [renaming, setRenaming] = useState<Batch | null>(null)
   const [renameValue, setRenameValue] = useState('')
+
+  /**
+   * 重命名提交（A6 去重）：Modal onOk 与 Input onPressEnter 原为逐字重复的两段
+   * （trim → 非空校验 → PATCH → success → reload → catch），收敛为一处。
+   */
+  const doRename = useCallback(async () => {
+    if (!renaming) return
+    const name = renameValue.trim()
+    if (!name) {
+      message.warning('批次名不能为空')
+      return
+    }
+    try {
+      await renameBatch(renaming.batch_id, name)
+      message.success('已重命名')
+      setRenaming(null)
+      actionRef.current?.reload()
+    } catch (err) {
+      // 后端 400 invalid_batch_name 的中文 message 直接透出
+      message.error(errText(err, '重命名失败'))
+    }
+  }, [message, renaming, renameValue])
 
   const columns: ProColumns<Batch>[] = [
     {
@@ -137,11 +160,11 @@ export default function BatchListPage() {
             cancelText="取消"
             onConfirm={async () => {
               try {
-                await del(`/api/batches/${record.batch_id}`)
+                await deleteBatch(record.batch_id)
                 message.success('批次已删除')
                 actionRef.current?.reload()
               } catch (err) {
-                message.error(err instanceof Error ? err.message : '删除失败')
+                message.error(errText(err, '删除失败'))
               }
             }}
           >
@@ -173,10 +196,10 @@ export default function BatchListPage() {
         options={{ density: true, setting: true, reload: true }}
         request={async () => {
           try {
-            const data = await get<{ ok: true; batches: Batch[] }>('/api/batches')
-            return { data: data.batches, success: true }
+            const data = await getBatchList()
+            return { data, success: true }
           } catch (err) {
-            message.error(err instanceof Error ? err.message : '加载批次列表失败')
+            message.error(errText(err, '加载批次列表失败'))
             return { data: [], success: false }
           }
         }}
@@ -191,23 +214,7 @@ export default function BatchListPage() {
         okText="保存"
         cancelText="取消"
         onCancel={() => setRenaming(null)}
-        onOk={async () => {
-          if (!renaming) return
-          const name = renameValue.trim()
-          if (!name) {
-            message.warning('批次名不能为空')
-            return
-          }
-          try {
-            await patch(`/api/batches/${renaming.batch_id}`, { name })
-            message.success('已重命名')
-            setRenaming(null)
-            actionRef.current?.reload()
-          } catch (err) {
-            // 后端 400 invalid_batch_name 的中文 message 直接透出
-            message.error(err instanceof Error ? err.message : '重命名失败')
-          }
-        }}
+        onOk={doRename}
       >
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
           批次名 1~128 个字符
@@ -218,22 +225,7 @@ export default function BatchListPage() {
           placeholder="请输入批次名"
           maxLength={128}
           showCount
-          onPressEnter={async () => {
-            if (!renaming) return
-            const name = renameValue.trim()
-            if (!name) {
-              message.warning('批次名不能为空')
-              return
-            }
-            try {
-              await patch(`/api/batches/${renaming.batch_id}`, { name })
-              message.success('已重命名')
-              setRenaming(null)
-              actionRef.current?.reload()
-            } catch (err) {
-              message.error(err instanceof Error ? err.message : '重命名失败')
-            }
-          }}
+          onPressEnter={() => void doRename()}
         />
       </Modal>
     </PageContainer>

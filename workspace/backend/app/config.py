@@ -43,10 +43,24 @@ def get_settings() -> Settings:
     return Settings()
 
 
+def data_root(settings: Settings | None = None) -> Path:
+    """data_dir 绝对化单源：相对路径锚定 backend/（= BASE_DIR，与启动目录无关）。
+
+    storage.py 的三处 `Path(get_settings().data_dir)` + 三层 parent 推导与
+    ensure_data_dirs 的 `BASE_DIR / root` 实际等价（BASE_DIR = app/.. = backend/；
+    从 services/ 数三层 parent 同样是 backend/）——此处统一为一个函数，
+    路径基准不变（测试靠 patch data_dir 隔离数据，基准算歪会失去隔离）。
+
+    settings 参数供调用方传自己命名空间里（可被测试 monkeypatch 的）settings
+    实例；不传则用全局单例。
+    """
+    s = settings if settings is not None else get_settings()
+    root = Path(s.data_dir)
+    return root if root.is_absolute() else BASE_DIR / root
+
+
 def ensure_data_dirs() -> None:
     """启动时自动创建 data/uploads 与 data/outputs（相对路径锚定 backend/）。"""
-    root = Path(get_settings().data_dir)
-    if not root.is_absolute():
-        root = BASE_DIR / root
+    root = data_root()
     (root / "uploads").mkdir(parents=True, exist_ok=True)
     (root / "outputs").mkdir(parents=True, exist_ok=True)

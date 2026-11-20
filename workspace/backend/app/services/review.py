@@ -14,11 +14,14 @@ import json
 
 from sqlalchemy.orm import Session, joinedload
 
+from app.constants import GradeStatus
 from app.models import Grade, Student
 
-# Grade.status 取值（单生状态机，见 models.Grade 注释）
-GRADE_DONE = "done"
-GRADE_FAILED = "failed"
+# Grade.status 取值（单生状态机，见 models.Grade 注释）。
+# 从 constants re-export：本模块是复核口径单源，stats_report.py 等调用方
+# 仍按 `from app.services.review import GRADE_FAILED` 导入，调用方无需改动。
+GRADE_DONE = GradeStatus.DONE
+GRADE_FAILED = GradeStatus.FAILED
 
 
 def parse_notes(raw: str | None) -> list[str]:

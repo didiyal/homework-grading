@@ -7,8 +7,6 @@
 """
 from __future__ import annotations
 
-from urllib.parse import quote
-
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -16,10 +14,13 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.engine.tools.build_excel import build_excel
 from app.engine.tools.stats_report import build_stats
-from app.errors import AppError
-from app.models import Batch
+from app.repo import get_batch_or_404
+from app.services.file_response import attachment_response
 
 router = APIRouter(prefix="/api/batches", tags=["export"])
+
+# 成绩簿 xlsx 的 MIME 类型（RFC 7111）
+XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 @router.get("/{batch_id}/export.xlsx")
@@ -29,23 +30,13 @@ def export_xlsx(batch_id: int, db: Session = Depends(get_db)) -> FileResponse:
 
     文件名中文 → filename*（RFC 5987）URL 编码；filename 兜底 ASCII 名防旧客户端乱码。
     """
-    batch = db.get(Batch, batch_id)
-    if batch is None:
-        raise AppError("batch_not_found", f"批次不存在: {batch_id}", status_code=404)
+    get_batch_or_404(db, batch_id)
 
     path = build_excel(batch_id, db)
-    download_name = path.name
-    ascii_fallback = f"grading-{batch_id}.xlsx"
-    return FileResponse(
+    return attachment_response(
         path,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            # RFC 5987：filename* 编码 UTF-8 文件名；filename 给 ASCII 兜底
-            "Content-Disposition": (
-                f"attachment; filename=\"{ascii_fallback}\"; "
-                f"filename*=UTF-8''{quote(download_name)}"
-            ),
-        },
+        ascii_fallback=f"grading-{batch_id}.xlsx",
+        media_type=XLSX_MEDIA_TYPE,
     )
 
 
