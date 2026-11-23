@@ -616,3 +616,75 @@ class TestGradingRunner:
         assert b.status == "failed"
         stat = db.query(BatchStat).filter(BatchStat.batch_id == batch.id).one()
         assert "parse_zip" in (stat.snapshot or {}).get("error", "")
+
+
+# ---------- v0.1.1 中间产物清理：_extracted/ 每次 parse 从干净目录重建 ----------
+def _dir_snapshot(directory):
+    """目录递归快照：相对路径 → 文件字节（用于断言「文件数量与内容不变」）。"""
+    return {
+        str(p.relative_to(directory)): p.read_bytes()
+        for p in sorted(directory.rglob("*"))
+        if p.is_file()
+    }
+
+
+class TestExtractedDirCleanup:
+    def test_second_parse_does_not_accumulate(self, unit_db, tmp_path):
+        """同一提交包连续 parse 两次：文件集合与内容完全一致（不叠加成两份）。"""
+        db, _ = unit_db
+        zip_path = _write_zip(tmp_path, {
+            f"{S_OK}-张三.docx": _docx_bytes_with_media(
+                OK_TEXT, {"word/media/image1.png": _PNG_1PX}
+            ),
+            f"{S_TINY}-王五.docx": _docx_bytes("实验"),
+        })
+        batch = _make_batch(db, zip_path)
+
+        parse_and_persist(batch, db, PlanServices())
+        work_dir = tmp_path / "_extracted"
+        first = _dir_snapshot(work_dir)
+        assert first, "首次 parse 应解压出文件"
+
+        parse_and_persist(batch, db, PlanServices())
+        second = _dir_snapshot(work_dir)
+        assert second == first
+
+    def test_ghost_file_removed_by_reparse(self, unit_db, tmp_path):
+        """重批场景：手动塞入的幽灵旧产物在下一次 parse 后消失（rmtree 重建而非覆盖）。"""
+        db, _ = unit_db
+        zip_path = _write_zip(tmp_path, {f"{S_OK}-张三.docx": _docx_bytes(OK_TEXT)})
+        batch = _make_batch(db, zip_path)
+
+        parse_and_persist(batch, db, PlanServices())
+        work_dir = tmp_path / "_extracted"
+        ghost = work_dir / "旧提交包残留-media-99.png"
+        ghost.write_bytes(b"ghost-old-artifact")
+        assert ghost.is_file()
+
+        parse_and_persist(batch, db, PlanServices())
+        assert not ghost.exists()
+        assert _dir_snapshot(work_dir)  # 新产物仍然存在
+
+    def test_upload_materials_untouched_by_parse(self, unit_db, tmp_path):
+        """清理只作用于 _extracted/：同目录三材料原件 parse 前后存在且字节不变。"""
+        db, _ = unit_db
+        batch = _make_batch(db, None)
+        upload_dir = tmp_path / "uploads" / str(batch.id)
+        upload_dir.mkdir(parents=True)
+
+        assignment = upload_dir / "assignment.docx"
+        assignment.write_bytes(b"original-assignment-bytes")
+        roster = upload_dir / "roster.xlsx"
+        roster.write_bytes(b"original-roster-bytes")
+        zip_file = upload_dir / "submissions.zip"
+        zip_file.write_bytes(_zip_bytes({f"{S_OK}-张三.docx": _docx_bytes(OK_TEXT)}))
+        batch.submissions_zip_path = str(zip_file)
+        db.commit()
+
+        originals = (assignment, roster, zip_file)
+        before = {p.name: p.read_bytes() for p in originals}
+        parse_and_persist(batch, db, PlanServices())
+
+        assert all(p.is_file() for p in originals)
+        assert {p.name: p.read_bytes() for p in originals} == before
+        assert (upload_dir / "_extracted").is_dir()

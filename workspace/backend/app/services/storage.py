@@ -112,6 +112,16 @@ def save_upload(batch_id: int | str, kind: str, upload: UploadFile) -> str:
         if tmp_path.exists():
             tmp_path.unlink()
 
+    # v0.1.1 中间产物清理：换格式重传（assignment.docx → assignment.pdf）时，
+    # 旧扩展名文件已不再被 DB 引用，留在磁盘即成永久孤儿 → 落盘成功后清掉。
+    # 顺序约束：必须等原子 rename 成功后才删旧文件，上传失败路径不得动旧材料；
+    # 匹配面：只按本 kind 的固定 basename 前缀精确匹配（如 assignment.*），
+    # 不碰 submissions.zip / roster.xlsx 等其他材料；本次 .tmp 已在 finally 清掉，
+    # 历史崩溃残留的 {basename}.*.tmp 也一并清（不属于任何有效落盘文件）。
+    for stale in target_dir.glob(f"{_FIXED_BASENAME[kind]}.*"):
+        if stale.is_file() and stale != final_path:
+            stale.unlink(missing_ok=True)
+
     # 入库路径统一相对 data/ 根，形如 uploads/{batch_id}/assignment.docx
     return f"uploads/{batch_id}/{final_path.name}"
 

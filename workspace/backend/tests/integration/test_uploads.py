@@ -19,6 +19,8 @@ import zipfile
 import pytest
 from openpyxl import Workbook
 
+from app.models import Batch
+
 
 # ---------- 测试文件现场生成（真实字节） ----------
 
@@ -201,3 +203,59 @@ def test_files_actually_land_in_tmp_dir(client, tmp_path, kind, filename):
     batch_id = resp.json()["batch_id"]
     landed = list((tmp_path / "uploads" / str(batch_id)).glob("*"))
     assert landed, "上传后 tmp_path/uploads/{batch_id} 应有文件"
+
+
+# ---------- v0.1.1 中间产物清理：换格式重传不留旧扩展名孤儿 ----------
+
+def test_reupload_different_ext_removes_stale_file(client, db, tmp_path):
+    """assignment.docx → assignment.pdf：旧扩展名文件被清，磁盘只剩新文件，DB 路径指向 .pdf。"""
+    up1 = upload(client, "assignment", "作业要求.docx", b"first-docx-bytes")
+    bid = up1.json()["batch_id"]
+    up2 = upload(client, "assignment", "作业要求.pdf", b"second-pdf-bytes", batch_id=bid)
+    assert up2.status_code == 200
+
+    batch_dir = tmp_path / "uploads" / str(bid)
+    assert sorted(p.name for p in batch_dir.iterdir()) == ["assignment.pdf"]
+    assert (batch_dir / "assignment.pdf").read_bytes() == b"second-pdf-bytes"
+
+    db.expire_all()
+    assert db.get(Batch, bid).assignment_file_path == f"uploads/{bid}/assignment.pdf"
+
+
+def test_reupload_same_ext_keeps_single_latest_file(client, tmp_path):
+    """assignment.docx → assignment.docx：仍只有一份，内容为最新一次上传。"""
+    up1 = upload(client, "assignment", "v1.docx", b"old-bytes")
+    bid = up1.json()["batch_id"]
+    up2 = upload(client, "assignment", "v2.docx", b"new-bytes", batch_id=bid)
+    assert up2.status_code == 200
+
+    batch_dir = tmp_path / "uploads" / str(bid)
+    assert sorted(p.name for p in batch_dir.iterdir()) == ["assignment.docx"]
+    assert (batch_dir / "assignment.docx").read_bytes() == b"new-bytes"
+
+
+def test_parse_rejected_while_running_then_recovers(client, db):
+    """running 批次禁止重新解析（parse 前清空 _extracted 会与批改线程并发读冲突）→ 409；
+    置回 pending 后放行（证明状态门不是永久锁死）。"""
+    up = upload(client, "assignment", "要求.txt", "要求".encode("utf-8"))
+    bid = up.json()["batch_id"]
+    upload(client, "submissions", "提交包.zip", make_zip_bytes(), batch_id=bid)
+
+    db.expire_all()
+    db.get(Batch, bid).status = "running"
+    db.commit()
+
+    resp = client.post(f"/api/batches/{bid}/parse")
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["code"] == "batch_already_running"
+    assert "禁止重新解析" in body["message"]
+
+    # 状态门不是永久锁死：置回 pending 后可正常解析
+    db.expire_all()
+    db.get(Batch, bid).status = "pending"
+    db.commit()
+    resp2 = client.post(f"/api/batches/{bid}/parse")
+    assert resp2.status_code == 200, resp2.text
+    assert resp2.json()["parsed"] == 1

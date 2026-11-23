@@ -195,6 +195,16 @@ def parse_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
     - 与固定计划共用 parse_and_persist：未走此端点直接 start 也能自动解析（幂等）。
     """
     batch = get_batch_or_404(db, batch_id)
+    # 状态门优先于材料门（避免 running 时误报材料缺失）：本卡让 parse 前清空
+    # uploads/{bid}/_extracted/ 重建，批改线程正在读取其中的解压产物；running 时
+    # 再触发 parse 会删掉这些文件（单生解析/读图路径中断），故与材料删除端点
+    # 同口径拒绝（409 batch_already_running）。
+    if batch.status == BatchStatus.RUNNING:
+        raise AppError(
+            "batch_already_running",
+            f"批次 {batch_id} 正在批改中，禁止重新解析",
+            status_code=409,
+        )
     if not batch.submissions_zip_path:
         raise AppError("materials_missing", "批次缺少学生提交包，无法解析", status_code=400)
 

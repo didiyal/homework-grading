@@ -26,6 +26,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -154,6 +155,16 @@ def parse_and_persist(batch: Batch, db: Session, services: PlanServices | None =
     services = services or PlanServices()
     zip_abs = resolve_data_path(batch.submissions_zip_path)
     work_dir = Path(zip_abs).parent / "_extracted"
+    # v0.1.1 中间产物清理：每次 parse 前清空本批解压产物，从干净目录重建。
+    # - 动机：重批时提交包可能已更换（学生换文件、图片变少），旧产物不清会永久
+    #   残留、每轮只增不减（批次 26 实测 91 文件 / 25MB，含历史 docx media 落盘）。
+    # - 失败语义取舍：zip 损坏导致 parse 失败时，旧解压产物也已被清掉——这是
+    #   可接受且正确的：旧产物对应旧提交包，zip 都坏了本就该判失败（批次会标
+    #   failed），不存在「新解析失败还能继续用旧文件下载」的合理预期。
+    # - 清理面：只删 uploads/{batch_id}/ 下的 _extracted/ 子目录，绝不碰同目录
+    #   三材料原件（assignment.* / submissions.zip / roster.xlsx）。
+    # parse_zip 内部自行 makedirs 重建 work_dir，删除后无需手动建目录。
+    shutil.rmtree(work_dir, ignore_errors=True)
     records = services.parse_zip(str(zip_abs), work_dir=str(work_dir))
 
     students = 0
