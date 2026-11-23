@@ -33,7 +33,7 @@ import {
   ProTable,
 } from '@ant-design/pro-components'
 import type { ActionType, ProColumns } from '@ant-design/pro-components'
-import { DownloadOutlined, EditOutlined } from '@ant-design/icons'
+import { DownloadOutlined, EditOutlined, EyeOutlined } from '@ant-design/icons'
 import { useParams } from 'react-router-dom'
 import './ResultsPage.css'
 import StepBar from '../components/StepBar'
@@ -70,6 +70,19 @@ function gradeTag(row: ResultRow) {
 /** base_only 整行浅黄高亮（FR-19「仅得基础分的行整行高亮」）——样式见 ResultsPage.css */
 const BASE_ONLY_ROW_CLASS = 'base-only-row'
 
+/**
+ * 两表操作列共用的最小行字段（P-024）：
+ * ProColumns 与 ColumnsType 两套泛型不整体组件化，只共用渲染函数，
+ * 用该结构类型让 ResultRow / ReviewItem 都可直接传入。
+ */
+interface ActionRow {
+  grade_id: number
+  sid: string
+  name: string
+  machine_score: number | null
+  final_score: number | null
+}
+
 export default function ResultsPage() {
   const { id = '' } = useParams()
   const { message } = AntdApp.useApp()
@@ -88,11 +101,11 @@ export default function ResultsPage() {
   // 批次状态（StepBar done 全步可点判定用；失败静默——见 hooks/useBatchStatus）
   const { status: batchStatus } = useBatchStatus(id)
 
-  // 改分 ModalForm 当前编辑行（null=关闭）
-  const [editing, setEditing] = useState<ResultRow | null>(null)
+  // 改分 ModalForm 当前编辑行（null=关闭；两表共用）
+  const [editing, setEditing] = useState<ActionRow | null>(null)
 
-  // 复核清单预览 Modal（P-022）：只读拉取模型实际看到的内容；关闭即清状态
-  const [previewing, setPreviewing] = useState<ReviewItem | null>(null)
+  // 作业预览 Modal（P-022/P-024）：只读拉取模型实际看到的内容；关闭即清状态
+  const [previewing, setPreviewing] = useState<ActionRow | null>(null)
   const [previewData, setPreviewData] = useState<GradePreview | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
@@ -155,6 +168,8 @@ export default function ResultsPage() {
       message.success('改分已保存（原机器分留痕可见）')
       actionRef.current?.reload() // 改分成功后表格 reload
       void loadStats() // 快照同步刷新
+      // 复核 Tab 下改分后必须同步刷新复核清单，否则该行仍显示旧分数
+      if (activeTab === 'review') void loadReview()
       return true
     } catch (err) {
       // 后端 400 score_out_of_range 等，直接透出中文 message
@@ -164,7 +179,7 @@ export default function ResultsPage() {
   }
 
   /** 打开预览：拉取只读预览数据（失败在 Modal 内显示 errText，不阻塞列表） */
-  const openPreview = async (row: ReviewItem) => {
+  const openPreview = async (row: ActionRow) => {
     const seq = previewSeqRef.current + 1
     previewSeqRef.current = seq
     setPreviewing(row)
@@ -190,8 +205,8 @@ export default function ResultsPage() {
     setPreviewLoading(false)
   }
 
-  /** 下载作业原文件（复核行与批改结果行共用同一端点层函数） */
-  const handleDownload = async (r: ReviewItem) => {
+  /** 下载学生提交的原文件（复核清单与批改结果两表共用） */
+  const handleDownload = async (r: ActionRow) => {
     try {
       await downloadSubmissionFile(r.grade_id, `${r.sid}-${r.name}`)
       message.success('作业文件已开始下载')
@@ -199,6 +214,21 @@ export default function ResultsPage() {
       message.error(errText(err, '下载失败'))
     }
   }
+
+  /** 两表共用操作列：改分 / 预览 / 下载（P-024，文案与顺序完全一致） */
+  const renderActions = (r: ActionRow) => (
+    <Space size={8}>
+      <a key="edit" onClick={() => setEditing(r)}>
+        <EditOutlined /> 改分
+      </a>
+      <a key="preview" onClick={() => void openPreview(r)}>
+        <EyeOutlined /> 预览
+      </a>
+      <a key="download" onClick={() => void handleDownload(r)}>
+        <DownloadOutlined /> 下载
+      </a>
+    </Space>
+  )
 
   /** 结果表列定义（FR-19：学号/姓名/成绩/评分依据/评语/文档情况/异常标注） */
   const columns: ProColumns<ResultRow>[] = [
@@ -274,35 +304,9 @@ export default function ResultsPage() {
     {
       title: '操作',
       valueType: 'option',
-      width: 90,
+      width: 180,
       fixed: 'right',
-      render: (_, r) => [
-        r.status === 'failed' ? (
-          <Typography.Text key="edit" type="secondary">
-            失败不可改
-          </Typography.Text>
-        ) : (
-          <a key="edit" onClick={() => setEditing(r)}>
-            <EditOutlined /> 改分
-          </a>
-        ),
-        // 下载作业原文件（2026-11-19 用户反馈：复核时需对照原作业；
-        // preferDisposition=true 用后端 Content-Disposition 的雨课堂原文件名；
-        // 404 submission_file_missing 交由 message 透出——见 api/grades.downloadSubmissionFile）
-        <a
-          key="download"
-          onClick={async () => {
-            try {
-              await downloadSubmissionFile(r.grade_id, `${r.sid}-${r.name}`)
-              message.success('作业文件已开始下载')
-            } catch (err) {
-              message.error(errText(err, '下载失败'))
-            }
-          }}
-        >
-          <DownloadOutlined /> 下载作业
-        </a>,
-      ],
+      render: (_, r) => renderActions(r),
     },
   ]
 
@@ -336,17 +340,8 @@ export default function ResultsPage() {
     },
     {
       title: '操作',
-      width: 120,
-      render: (_, r) => (
-        <Space size={8}>
-          <a key="preview" onClick={() => void openPreview(r)}>
-            预览
-          </a>
-          <a key="download" onClick={() => void handleDownload(r)}>
-            <DownloadOutlined /> 下载
-          </a>
-        </Space>
-      ),
+      width: 180,
+      render: (_, r) => renderActions(r),
     },
   ]
 

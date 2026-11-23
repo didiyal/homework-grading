@@ -7,9 +7,9 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from app.config import ensure_data_dirs, get_settings
 from app.db import SessionLocal, get_db  # noqa: F401  re-export 兼容旧引用
@@ -93,29 +93,47 @@ app.include_router(export.router)
 # 其余路径回落到 index.html（SPA history 路由需要）。dist 不存在时（开发态）
 # 自动跳过，不影响 API 服务。
 _STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+def spa_fallback(full_path: str) -> Response:
+    """SPA 回落 / API 兜底：非 /api 路径优先命中真实文件，否则回 index.html。
+
+    - `/api/*` 未命中任何路由时**不再回落 index.html**（P-023）：直接返回统一
+      JSON 404（形状与既有 AppError 处理器一致），避免前端 client.ts 拿到 200
+      HTML 后报「响应格式异常（缺少 ok:true）」，把「后端仍是旧进程/路由拼错」
+      伪装成前端故障，抬高排查成本；
+    - 本路由注册在最后——此前所有 /api 路由按注册顺序优先命中；
+    - 非 /api 路径保持原行为：静态真实文件直出，其余回落 index.html。
+    """
+    if full_path == "api" or full_path.startswith("api/"):
+        return JSONResponse(
+            status_code=404,
+            content={
+                "ok": False,
+                "code": "not_found",
+                "message": f"接口不存在: /{full_path}",
+            },
+        )
+    candidate = _STATIC_DIR / full_path
+    try:
+        resolved = candidate.resolve()
+        in_dir = _STATIC_DIR.resolve() in resolved.parents
+    except OSError:
+        in_dir = False
+    # 只放行 static 目录内的真实文件（防路径穿越）
+    if full_path and in_dir and candidate.is_file():
+        return FileResponse(candidate)
+    return FileResponse(_STATIC_DIR / "index.html")
+
+
 if _STATIC_DIR.is_dir():
-    from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
 
     # 静态资源（/assets/*）：目录缺失时跳过挂载（防 dist 结构异常导致启动失败）
     if (_STATIC_DIR / "assets").is_dir():
         app.mount("/assets", StaticFiles(directory=_STATIC_DIR / "assets"), name="assets")
 
-    @app.get("/{full_path:path}")
-    def spa_fallback(full_path: str) -> FileResponse:
-        """SPA 回落：非 /api 路径优先命中真实文件，否则回 index.html（前端路由接管）。
-
-        本路由注册在最后——此前所有 /api 路由按注册顺序优先命中；
-        未注册的 /api 路径会落到这里（返回 index.html），前端拿到 200 非 JSON 会报
-        「响应格式异常」，可接受（正常调用不会命中未注册路径）。
-        """
-        candidate = _STATIC_DIR / full_path
-        try:
-            resolved = candidate.resolve()
-            in_dir = _STATIC_DIR.resolve() in resolved.parents
-        except OSError:
-            in_dir = False
-        # 只放行 static 目录内的真实文件（防路径穿越）
-        if full_path and in_dir and candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(_STATIC_DIR / "index.html")
+    # catch-all 必须最后注册（FastAPI 按注册顺序匹配，此前所有 /api 路由优先命中）
+    app.add_api_route(
+        "/{full_path:path}", spa_fallback, methods=["GET"], name="spa_fallback"
+    )

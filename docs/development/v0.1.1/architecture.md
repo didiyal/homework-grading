@@ -246,7 +246,7 @@ ext == '.doc':
 
 实现：`app/main.py` 末尾按 `backend/static/` 是否存在条件注册——目录不存在（开发态）自动跳过，不影响 API，也无需在测试里构造静态资源。
 
-**SPA 回落的必要条件**：该 catch-all 路由必须**最后注册**（FastAPI 按注册顺序匹配，此前所有 `/api` 路由优先命中）。副作用：未注册的 `/api/xxx` 会返回 index.html 而非 JSON 404——正常调用不会命中未注册路径，可接受。
+**SPA 回落的必要条件**：该 catch-all 路由必须**最后注册**（FastAPI 按注册顺序匹配，此前所有 `/api` 路由优先命中）。**P-023 已修复**：catch-all 内先判断路径是否以 `/api/` 开头，是则直接返回统一 JSON 404（`{"ok": false, "code": "not_found", ...}`）而非 index.html——旧行为会让前端 `client.ts` 收到 200 HTML 后报「响应格式异常（缺少 ok:true）」，把旧进程/路由拼错伪装成前端故障；非 `/api` 路径仍回落 index.html。
 
 **路径穿越防护**：回落前校验 `resolve()` 后仍在 static 目录内。
 
