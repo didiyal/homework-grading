@@ -10,3 +10,4 @@ dist/
 # 工作区工具与测试素材（不入库）
 .zcode/
 projectTest/
+testdata/
