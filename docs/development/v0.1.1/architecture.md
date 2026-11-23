@@ -321,3 +321,35 @@ data/
 - **无磁盘水位检查**：仅有单文件 200MB、media 单图 20MB / 单文档 100MB 护栏，没有「剩余空间不足则拒绝新批次」的保护。
 - **无软删除/回收站**：删批次即物理删除（DB 级联 + 磁盘 `rmtree`），不可恢复。
 - **单批次实测量级**：zip 22MB + 解压 45MB ≈ **67MB/批**（76 人规模），一学期 3 班 × 10 次作业 ≈ 2GB。
+
+---
+
+## 8. 契约确认页评分口径表格化（P-026 新增）
+
+> 背景：老师实测反馈「作为老师我肯定更加关注评分口径」——v0.1.0 的第 2 步把 `merged_policy` 整段塞进 `Descriptions`，「维度调整」是一排语义不明的 Tag。
+
+### 8.1 数据流（新增结构化维度）
+
+```text
+表单 + 其他要求 → merge_contract（LLM）
+                    ├─ merged_policy      文字契约（≤200 字，scoring prompt 内嵌，**唯一输入不变**）
+                    ├─ dimension_overrides 逐维度调整（新增/调整/维持 + 理由）
+                    └─ dimensions         【新增】[{name, weight, criteria}]（权重和=100）
+                                             ↓ 存 scoring_contracts.dimensions（JSON，可空）
+GET/PUT /api/contracts/{id} → 前端第 2 步 → 维度表格 / 折叠全文
+```
+
+约束：
+- **`merged_policy` 仍是评分 prompt 的唯一输入**（`engine/llm/scoring.py` 取 `merged_policy`），`dimensions` 只服务确认页展示、不参与打分——避免两套口径；
+- `dimensions` 有默认空列表，旧录制回放与旧契约不破；LLM 未返回时由 `_fallback_dimensions(policy)` 从 `merged_policy` 的权重句式（`内容切题40%+代码质量35%+…` / `内容40/结构30/…`）反解 name/weight，`criteria` 留空；
+- 迁移 `c7c265e5ed34`：`scoring_contracts.dimensions` 为**可空 JSON**，upgrade/downgrade 均可逆（临时库演练通过后落生产库）。
+
+### 8.2 确认页信息层级（老师视角）
+
+| 层级 | 内容 | 理由 |
+|---|---|---|
+| 主视觉 | **评分维度表**：维度 / 权重 / 评分要点 / 本次调整；表下「权重合计 X%」（≠100 橙色提示） | 老师关心的就是「怎么给分」，表格可逐行核对 |
+| 次要 | 元信息一行（作业性质/严厉度/基础分/特征词/其他要求）+ 一句严厉度与基础分口径解释 | 原 5 行 Descriptions 信息密度低且术语费解 |
+| 折叠 | 「查看完整契约文本（评分时发给模型的实际文本）」 | 保留可追溯性，不占主位 |
+
+回退：`dimensions` 为空（旧契约）→ 走原样式（`merged_policy` 段落 + 调整 Tag），不出现空表格。

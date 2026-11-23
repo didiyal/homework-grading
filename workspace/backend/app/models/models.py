@@ -181,6 +181,9 @@ class ScoringContract(Base):
     extra_requirements: Mapped[str | None] = mapped_column(Text, comment="其他要求自由文本")
     merged_policy: Mapped[str | None] = mapped_column(Text, comment="合并后完整契约文本（LLM 可读）")
     dimension_overrides: Mapped[list | None] = mapped_column(JSON, comment="维度调整（FR-09 确认页）")
+    dimensions: Mapped[list | None] = mapped_column(
+        JSON, comment="结构化评分维度（名称/权重/要点，FR-09 确认页表格）"
+    )
     confirmed_by_teacher: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, comment="二次确认门：未确认不可开批"
     )

@@ -50,6 +50,7 @@ def _contract_to_dict(c: ScoringContract) -> dict:
         "extra_requirements": c.extra_requirements or "",
         "merged_policy": c.merged_policy or "",
         "dimension_overrides": c.dimension_overrides or [],
+        "dimensions": c.dimensions or [],
         "confirmed_by_teacher": bool(c.confirmed_by_teacher),
     }
 
@@ -95,6 +96,7 @@ def put_contract(batch_id: int, form: ContractFormIn, db: Session = Depends(get_
     contract.extra_requirements = form.extra_requirements or None
     contract.merged_policy = merged.merged_policy
     contract.dimension_overrides = [oc.model_dump() for oc in merged.dimension_overrides]
+    contract.dimensions = [d.model_dump() for d in merged.dimensions]
     contract.confirmed_by_teacher = False  # 重置确认门
     db.commit()
 
@@ -118,6 +120,7 @@ def get_contract(batch_id: int, db: Session = Depends(get_db)) -> dict:
             "extra_requirements": "",
             "merged_policy": "",
             "dimension_overrides": [],
+            "dimensions": [],
             "confirmed_by_teacher": False,
         }
     return {"ok": True, **_contract_to_dict(contract)}

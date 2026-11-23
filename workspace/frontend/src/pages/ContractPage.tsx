@@ -3,8 +3,8 @@
  * StepsForm 三步：
  *   ① 表单：assignment_type Radio（报告类/编程类）、severity Radio（宽松/适中/严格）、
  *      base_score ProFormDigit 0-100、topic_keywords Select mode="tags"、extra_requirements TextArea
- *   ② 合并契约预览：PUT 返回的 merged_policy Descriptions(bordered) + Alert(info)
- *      「AI 已合并师生要求」+ dimension_overrides Tag 列表
+ *   ② 合并契约预览：元信息一行 + 评分维度表格（权重/评分要点/本次调整）
+ *      + 权重合计校验 + 折叠完整契约文本；无 dimensions 时回退原 Descriptions 样式
  *   ③ 确认门：ProFormCheckbox「我已核对全部条款」validator 不勾不跳步 + 提交 Modal.confirm
  *
  * 红线：PUT /api/contracts/{id} 是同步 LLM 调用 ~10s——按钮 loading +
@@ -27,11 +27,15 @@ import {
   App as AntdApp,
   Alert,
   Button,
+  Collapse,
   Descriptions,
   Result,
+  Space,
+  Table,
   Tag,
   Typography,
 } from 'antd'
+import type { ColumnsType } from 'antd/es/table'
 import {
   PageContainer,
   ProFormCheckbox,
@@ -47,7 +51,7 @@ import PageState from '../components/PageState'
 import { confirmContract, getContract, putContract } from '../api/contracts'
 import { useBatchStatus } from '../hooks/useBatchStatus'
 import { errText } from '../shared/errorMessage'
-import type { Contract, DimensionOverride } from '../api/types'
+import type { Contract, DimensionOverride, DimensionSpec } from '../api/types'
 
 /** 契约表单值（三步合并后的总表单值） */
 interface ContractFormValues {
@@ -71,6 +75,40 @@ function overrideTag(ov: DimensionOverride) {
   if (action === 'add') return { color: 'green', text: '新增维度' }
   if (action === 'remove') return { color: 'red', text: '移除维度' }
   return { color: 'blue', text: action || '调整' }
+}
+
+/** 第 2 步评分维度表列定义（「本次调整」列按维度名匹配 dimension_overrides） */
+function dimensionColumns(
+  overrides: DimensionOverride[],
+): ColumnsType<DimensionSpec> {
+  return [
+    { title: '维度', dataIndex: 'name', width: 150 },
+    {
+      title: '权重',
+      dataIndex: 'weight',
+      width: 100,
+      render: (_, record) => `${record.weight}%`,
+    },
+    {
+      title: '评分要点',
+      dataIndex: 'criteria',
+      render: (_, record) =>
+        typeof record.criteria === 'string' && record.criteria.trim()
+          ? record.criteria
+          : '—',
+    },
+    {
+      title: '本次调整',
+      key: 'change',
+      width: 130,
+      render: (_, record) => {
+        const ov = overrides.find((item) => item.dimension === record.name)
+        if (!ov) return <Typography.Text type="secondary">维持</Typography.Text>
+        const meta = overrideTag(ov)
+        return <Tag color={meta.color}>{meta.text}</Tag>
+      },
+    },
+  ]
 }
 
 /**
@@ -183,6 +221,23 @@ export default function ContractPage() {
       setMerging(false)
     }
   }
+
+  // 合并结果容错：旧数据可能缺 dimensions / dimension_overrides（响应字段缺省）
+  const mergedDims: DimensionSpec[] =
+    merged && Array.isArray(merged.dimensions) ? merged.dimensions : []
+  const mergedOverrides: DimensionOverride[] =
+    merged && Array.isArray(merged.dimension_overrides)
+      ? merged.dimension_overrides
+      : []
+  const totalWeight =
+    Math.round(
+      mergedDims.reduce(
+        (sum, dim) =>
+          sum +
+          (typeof dim.weight === 'number' && Number.isFinite(dim.weight) ? dim.weight : 0),
+        0,
+      ) * 10,
+    ) / 10
 
   return (
     <PageContainer header={{ title: '契约配置' }}>
@@ -320,61 +375,123 @@ export default function ContractPage() {
             style={{ marginBottom: 16 }}
           />
           {merged ? (
-            <Descriptions
-              bordered
-              column={1}
-              items={[
-                { key: 'type', label: '作业性质', children: merged.assignment_type },
-                { key: 'sev', label: '严厉度', children: merged.severity },
-                { key: 'base', label: '基础分', children: String(merged.base_score) },
-                {
-                  key: 'kw',
-                  label: '特征词',
-                  children:
-                    merged.topic_keywords.length > 0
-                      ? merged.topic_keywords.join('、')
-                      : '（无）',
-                },
-                {
-                  key: 'extra',
-                  label: '其他要求',
-                  children: merged.extra_requirements || '（无）',
-                },
-                {
-                  key: 'policy',
-                  label: '合并后评分口径',
-                  children: (
-                    <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-                      {merged.merged_policy}
-                    </Typography.Paragraph>
-                  ),
-                },
-                {
-                  key: 'ovr',
-                  label: '维度调整',
-                  children:
-                    merged.dimension_overrides.length > 0 ? (
-                      <>
-                        {merged.dimension_overrides.map((ov, i) => {
-                          const meta = overrideTag(ov)
-                          const dim =
-                            typeof ov.dimension === 'string' ? ov.dimension : `维度${i + 1}`
-                          const reason =
-                            typeof ov.reason === 'string' ? `（${ov.reason}）` : ''
-                          return (
-                            <Tag key={`${dim}-${i}`} color={meta.color}>
-                              {dim}：{meta.text}
-                              {reason}
-                            </Tag>
-                          )
-                        })}
-                      </>
-                    ) : (
-                      '（无维度调整）'
-                    ),
-                },
-              ]}
-            />
+            <>
+              {/* 元信息压成一行（小字说明 + Tag），下面一句人话解释口径 */}
+              <Space size={[4, 8]} wrap style={{ marginBottom: 8 }}>
+                <Typography.Text type="secondary">作业性质：</Typography.Text>
+                <Tag>{merged.assignment_type}</Tag>
+                <Typography.Text type="secondary">严厉度：</Typography.Text>
+                <Tag>{merged.severity}</Tag>
+                <Typography.Text type="secondary">基础分：</Typography.Text>
+                <Tag>{merged.base_score}</Tag>
+                <Typography.Text type="secondary">特征词：</Typography.Text>
+                <Tag>
+                  {merged.topic_keywords.length > 0
+                    ? merged.topic_keywords.join('、')
+                    : '无'}
+                </Tag>
+                <Typography.Text type="secondary">其他要求：</Typography.Text>
+                <Tag>{merged.extra_requirements || '无'}</Tag>
+              </Space>
+              <Typography.Paragraph
+                type="secondary"
+                style={{ fontSize: 12, marginBottom: 12 }}
+              >
+                严厉度：宽松=有证据即给分，适中=按证据给满，严格=按规范度扣分；基础分=出现仅图片/内容极少/内容不相关/格式未解析时只给该分并封顶。
+              </Typography.Paragraph>
+
+              {mergedDims.length > 0 ? (
+                <>
+                  {/* 评分维度表（主体）：「本次调整」列按维度名匹配 dimension_overrides */}
+                  <Table<DimensionSpec>
+                    size="small"
+                    bordered
+                    pagination={false}
+                    rowKey="name"
+                    columns={dimensionColumns(mergedOverrides)}
+                    dataSource={mergedDims}
+                  />
+                  <Typography.Text
+                    style={{
+                      display: 'block',
+                      margin: '8px 0 16px',
+                      ...(totalWeight === 100 ? {} : { color: '#fa8c16' }),
+                    }}
+                  >
+                    权重合计 {totalWeight}%
+                    {totalWeight === 100 ? '' : '（非 100%，请核对）'}
+                  </Typography.Text>
+
+                  {/* 完整契约文本折叠（ghost，默认收起） */}
+                  <Collapse
+                    ghost
+                    items={[
+                      {
+                        key: 'policy',
+                        label: '查看完整契约文本（评分时发给模型的实际文本）',
+                        children: (
+                          <Typography.Paragraph
+                            style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}
+                          >
+                            {merged.merged_policy}
+                          </Typography.Paragraph>
+                        ),
+                      },
+                    ]}
+                  />
+                </>
+              ) : (
+                <>
+                  {/* 回退分支：旧数据/后端未配置 dimensions → 原样展示 */}
+                  <Descriptions
+                    bordered
+                    column={1}
+                    items={[
+                      { key: 'type', label: '作业性质', children: merged.assignment_type },
+                      { key: 'sev', label: '严厉度', children: merged.severity },
+                      { key: 'base', label: '基础分', children: String(merged.base_score) },
+                      {
+                        key: 'kw',
+                        label: '特征词',
+                        children:
+                          merged.topic_keywords.length > 0
+                            ? merged.topic_keywords.join('、')
+                            : '（无）',
+                      },
+                      {
+                        key: 'extra',
+                        label: '其他要求',
+                        children: merged.extra_requirements || '（无）',
+                      },
+                    ]}
+                  />
+                  <Typography.Paragraph
+                    style={{ whiteSpace: 'pre-wrap', margin: '16px 0' }}
+                  >
+                    {merged.merged_policy}
+                  </Typography.Paragraph>
+                  {mergedOverrides.length > 0 ? (
+                    <Space size={[8, 8]} wrap>
+                      {mergedOverrides.map((ov, i) => {
+                        const meta = overrideTag(ov)
+                        const dim =
+                          typeof ov.dimension === 'string' ? ov.dimension : `维度${i + 1}`
+                        const reason =
+                          typeof ov.reason === 'string' ? `（${ov.reason}）` : ''
+                        return (
+                          <Tag key={`${dim}-${i}`} color={meta.color}>
+                            {dim}：{meta.text}
+                            {reason}
+                          </Tag>
+                        )
+                      })}
+                    </Space>
+                  ) : (
+                    <Typography.Text type="secondary">（无维度调整）</Typography.Text>
+                  )}
+                </>
+              )}
+            </>
           ) : (
             <Typography.Text type="secondary">
               尚未生成合并契约，请回到上一步点击「生成合并契约」。

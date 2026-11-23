@@ -53,12 +53,21 @@ export interface DimensionOverride {
   [key: string]: unknown
 }
 
+/** 评分维度规格（dimensions 元素：合并后各维度权重与评分要点） */
+export interface DimensionSpec {
+  name: string
+  weight: number
+  criteria: string
+}
+
 /** 契约（GET/PUT /api/contracts/{id} 响应，含 ok:true 合并字段） */
 export interface Contract extends ContractForm {
   ok: true
   batch_id: number
   merged_policy: string
   dimension_overrides: DimensionOverride[]
+  /** 评分维度表；旧数据/后端未配置时可能缺失或为空数组（前端需回退） */
+  dimensions: DimensionSpec[]
   confirmed_by_teacher: boolean
 }
 
