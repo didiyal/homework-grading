@@ -30,7 +30,8 @@ docs/
 
 ## 当前状态
 
-- 2026-11-20：**v0.1.0 已发布**（tag `v0.1.0` → `aea40d3`，已推 GitHub）；转入 **v0.1.1 判定精化 + 降耦**。v0.1.1 文档落档：product 增量（FR-V011-01~03 / AC-V011-01~03）+ development 五份（架构增量 / Step 9~14 / 76 份测试基线 / 发布清单 / 降耦清单）。
+- 2026-11-23：**v0.1.1 代码全部实施并验收（215 passed）**——Step 9~11 判定精化三合一（内嵌图 vision / 判定细分+封顶解耦 / `.doc` 解析）+ Step 12 降耦（前端 6 项、后端 5 项，tests 零触碰）+ Step 13 发布收口（`.env.example` / 根 README / downgrade 往返演练 / 同域 dist 托管 / Docker 部署验证后拆除）。剩余：Step 14 的 76 份锚点复现（需全量重批）+ 打 tag `v0.1.1`。
+- 2026-11-20：**v0.1.0 已发布**（tag `v0.1.0` → `aea40d3`，已推 GitHub）；转入 v0.1.1。v0.1.1 文档落档：product 增量（FR-V011-01~03 / AC-V011-01~03）+ development 五份（架构增量 / Step 9~14 / 76 份测试基线 / 发布清单 / 降耦清单）。
 - 2026-11-16：后端全量实现+真批改 E2E 通过（#373）；后端架构审查通过（P1 批次列表/删除/重命名补卡已拍板）；frontend-design.md 落档（antd 5.29.3 + pro-components 2.8.10，五页映射）。协作态见 `../memory/`。
 - 2026-11-12：development/v0.1.0 四份文档完成（architecture / task-breakdown / testing-strategy / release-checklist）；引擎定 Pydantic AI（D-17）。product 三件套已定稿（FR×23 / AC×18，含 D-16 评审修订）。协作态见 `../memory/`。
 - 2026-11-12：docs 骨架建立（参照 ctgu-models 四层体系 + 毕设扩展 academic/ 与 decision-log）。

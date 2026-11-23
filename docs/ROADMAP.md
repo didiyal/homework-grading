@@ -4,16 +4,16 @@
 
 ## 待实现
 
-### v0.1.1 · 判定精化（2026-11-20 用户实测复核驱动）
+### v0.1.1 · 判定精化（2026-11-20 用户实测复核驱动）— 进行中，5/6 项已完成
 
 > 背景：v0.1.0 交付后用户实测 76 份真实批次 + PM 逐个复核 7 位异常学生，暴露 3 类判定漏判与 4 项发布欠账；另追加代码审查驱动的降耦一项。
 
-- [ ] **docx 内嵌图片提取并走 vision**：`parse_zip` 把 `word/media/*` 落盘为图片文件，交 `image_understand` 读图——实测马林峰 10 张截图内含仓库地址，当前内嵌图完全不落盘导致漏判「无仓库」；这是毕设「多模态」卖点的真实落地场景
-- [ ] **判定细分「有报告·无仓库地址」**（与「仅主页」并列）：原「有报告·无仓库」一律封顶 60 分，实测 4 人中 3 人属「报告完整、漏写地址」（覃祯獒/黄彦哲/田小）。拆两档：报告完整但缺地址 → 提示老师复核不硬封顶；内容极少/真无报告 → 仍封顶
-- [ ] **.doc 老格式解析支持**：李海琦提交 .doc，markitdown 无法解析 → 判「格式未解析」封顶 60。本机已有 antiword + LibreOffice，先转 docx 再解析，减少格式性误封顶
-- [ ] **发布收口（v0.1.0 欠账）**：`.env.example` + 根 `README.md` 部署手册；`alembic downgrade` 回滚演练 + 前端 `dist` 静态部署验证；release-checklist 逐项签收；CHANGELOG「已知问题」节；memory 归档
-- [ ] **回归锚点更新**：testing-strategy 的 41 份原锚点（解析 41/URL 33/仅基础分 8/复核 8）改为以 76 份实测为新基线（解析 76/URL 69/封顶 7/复核 7），保留原锚点为历史记录
-- [ ] **公共组件抽取降耦**（2026-11-20 代码审查驱动）：纯重构、行为零变更，验收 = 全量测试全绿 + build + 六页实测。前端五项（3 页重复的批次状态 effect → `useBatchStatus`；22 处错误文案 + 逃逸断言 → `errText`+`ErrorCode`；26 处手拼 URL + 导出逻辑重复两份 → `api/batches.ts` 端点层；双启动路径与双 2000 → `usePolling`；页面 loading/error 骨架 → `PageState`）；后端五项（两份同名 404 函数 + 5 处手写 → `repo.py`；`"running"` 散落 6 处 → `constants.py`；RFC5987 / materials / data 根各单源）。逐项 file:line 清单见 development/v0.1.1/refactor-plan.md
+- [x] **docx 内嵌图片提取并走 vision**（✅ 2026-11-20 完成）：`parse_zip` 把 `word/media/*` 落盘为图片文件，交 `image_understand` 读图——实测马林峰 10 张截图内含仓库地址，当前内嵌图完全不落盘导致漏判「无仓库」；这是毕设「多模态」卖点的真实落地场景
+- [x] **判定细分「有报告·无仓库地址」**（✅ 2026-11-20 完成，含判定态与封顶态解耦；与「仅主页」并列）：原「有报告·无仓库」一律封顶 60 分，实测 4 人中 3 人属「报告完整、漏写地址」（覃祯獒/黄彦哲/田小）。拆两档：报告完整但缺地址 → 提示老师复核不硬封顶；内容极少/真无报告 → 仍封顶
+- [x] **.doc 老格式解析支持**（✅ 2026-11-20 完成）：李海琦提交 .doc，markitdown 无法解析 → 判「格式未解析」封顶 60。本机已有 antiword + LibreOffice，先转 docx 再解析，减少格式性误封顶
+- [x] **发布收口（v0.1.0 欠账）**（✅ 2026-11-23 完成；服务器部署已验证后按用户要求拆除，产物保留）：`.env.example` + 根 `README.md` 部署手册；`alembic downgrade` 回滚演练 + 前端 `dist` 静态部署验证；release-checklist 逐项签收；CHANGELOG「已知问题」节；memory 归档
+- [ ] **回归锚点更新**（⬜ 待做：需全量重批批次 26 后反填实测值）：testing-strategy 的 41 份原锚点（解析 41/URL 33/仅基础分 8/复核 8）改为以 76 份实测为新基线（解析 76/URL 69/封顶 7/复核 7），保留原锚点为历史记录
+- [x] **公共组件抽取降耦**（✅ 2026-11-21 完成，215 passed + tests 零触碰 + 六页实测；2026-11-20 代码审查驱动）：纯重构、行为零变更，验收 = 全量测试全绿 + build + 六页实测。前端五项（3 页重复的批次状态 effect → `useBatchStatus`；22 处错误文案 + 逃逸断言 → `errText`+`ErrorCode`；26 处手拼 URL + 导出逻辑重复两份 → `api/batches.ts` 端点层；双启动路径与双 2000 → `usePolling`；页面 loading/error 骨架 → `PageState`）；后端五项（两份同名 404 函数 + 5 处手写 → `repo.py`；`"running"` 散落 6 处 → `constants.py`；RFC5987 / materials / data 根各单源）。逐项 file:line 清单见 development/v0.1.1/refactor-plan.md
 
 ### v0.2.0 · 雨课堂对接
 

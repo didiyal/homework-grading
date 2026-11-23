@@ -6,7 +6,27 @@
 
 ### 进行中
 
-- 2026-11-20 **规划** v0.1.1 判定精化：docx 内嵌图走 vision / 判定细分「有报告·无仓库地址」/ .doc 老格式解析 / 发布收口（README+env.example+回滚演练）/ 回归锚点更新为 76 份基线。依据：用户实测 76 份批次 + PM 逐个复核 7 位异常学生
+- 2026-11-23 **变更** 服务器部署验证后**按用户要求拆除**（D-2026-11-23-25）：镜像 `grading:v0.1.1`（384MB）构建成功、容器 healthy、卷挂载正确、alembic 在 head、`/api/batches` 查出批次 26 全部 76 份；随后删除容器/镜像/卷/`/opt/grading`/临时包，8000 端口释放。既有业务复检全部正常（视无界 80 / yue1-proto 8090 / MySQL 76 条评分）。部署产物（Dockerfile / docker-compose.yml / `.env.example` / 根 README / 同域托管）保留在仓库
+- 2026-11-23 **新增** 部署形态与发布收口（D-2026-11-23-24）：`Dockerfile`（python3.11-slim + antiword + 可选 LibreOffice，非 root、data 目录预建、apt/pip 换阿里云源）+ `docker-compose.yml`（8000 端口 / 命名卷 / host-gateway / healthcheck）+ `app/main.py` **前端同域静态托管**（条件注册：`static/` 存在时 `/api/*` 走路由、其余 SPA 回落 index.html；缺失时自动跳过，215 测试不受影响）+ 根 `README.md` 部署手册（三种形态：Docker / nginx 反代 / 裸机）+ `backend/.env.example`
+- 2026-11-23 **验证** 本地发布收口三项：①`alembic downgrade -1` → `upgrade head` **往返演练通过**（在临时库 `grading_migtest` 上做，`students.status` 列删→加、11 表完整，**未触碰生产库**）；②前端 `dist` 由 FastAPI 同域托管实测通过（`/` → index.html、`/api/health` → JSON、`/batches/26/results` → SPA 回落 200、`/assets/*.js` → 3.7MB）；③215 passed 保持全绿
+- 2026-11-21 **重构** v0.1.1 Step 12 公共组件抽取降耦实施完成（P-017 / #472，纯重构行为零变更）：前端 `hooks/useBatchStatus`（3 页重复 effect 收敛）+ `hooks/usePolling`（双启动路径与双 2000 收敛，卸载 clearInterval 统一）+ `shared/errorMessage`（22 处错误文案 → `errText`，消灭 `as Error & {code?}` 逃逸断言 → `isApiErrorCode`+`ErrorCode`）+ `api/{batches,contracts,grades,uploads}.ts` 端点层（26 处手拼 URL 收敛、导出逻辑两份 → `exportBatchXlsx` 且统一 `preferDisposition=true`）+ `components/PageState` + BatchListPage 重命名去重；后端 `app/repo.py`（404 单源，替代两份同名函数 + 5 处手写）+ `app/constants.py`（状态/分数常量单源，`"running"` 6 处收敛）+ `services/file_response.py`（RFC5987 单源）+ `_materials_dict` + `config.data_root()` 单源。验收：215 passed 全绿、`tests/` 零触碰、tsc 严格模式 + vite build、六页浏览器实测、12 端点 + 2 下载 + 4 个 404 API 冒烟
+- 2026-11-21 **修复** 契约页重试退路：`ContractPage` 的 `window.location.reload()` → 重新拉契约的 loader（整页重载绕过 router、丢失已填表单，且重载并不能修好真实原因）。本卡唯一可见行为变化
+- 2026-11-20 **新增** v0.1.1 Step 9~11 判定精化三合一实施完成（P-016 / #470）：215 passed（原 178 基线断言一条未改，仅 8 处 `score_one` 调用补 `capped=` 实参 + 新增 37 用例）。三项：①docx 内嵌图 `word/media/*` 落盘（`_extract_docx_media`，单图 20MB/总量 100MB 护栏）并入 `rec.file`，planner `_image_paths` 零改动即可筛到；②判定细分「有报告·无仓库地址」+ **判定态与封顶态解耦**（新增 `is_capped()` 谓词，`is_normal` 语义不动）；③`.doc` 三级转换（改名 docx 嗅探 → antiword → soffice）+ **OLE2 签名门**（防 soffice 对损坏文件假成功）
+- 2026-11-20 **修复** `.doc` 假成功漏洞：实测 `soffice --convert-to docx` 对任意字节（含伪造内容）都报成功并把原字节当正文 ⇒ 损坏 doc 会被当合法报告打分。加文件签名门（非 OOXML 非 OLE2 直接落兜底）；另发现学生把 docx 另存成 .doc（李海琦 226KB 文件头是 `PK\x03\x04`），加改名嗅探后该生额外拿到 4 张内嵌图
+- 2026-11-20 **修复** 判定阈值口径错误：文档原稿写「正文中文字符数 ≥800 判报告完整」——实测覃祯獒原始 `text_len=2823` 但剥净 URL/空白后中文仅 746，按中文字符数会**继续封顶**，与「报告完整仅漏地址」事实相反。改为复用 `length_tier(text_len)` 的原始长度口径（该函数 docstring 本就定义如此）；连带修 `planner._record_to_dict` 的 `len(text_head)`（6000 截断会错档）→ 改取 `rec.text_len`
+- 2026-11-20 **验证** 批次 26 七位异常学生按新口径逐个复核：封顶数 7 → **2**（仅李旺旺、王星月「仅主页」仍封顶）；覃祯獒/黄彦哲/田小转「有报告·无仓库地址」（进复核但不封顶）；马林峰 10 张内嵌图落盘（图里地址待 vision 回灌后转正常态）；李海琦 .doc 解析出 4932 字 + 仓库链接 → 正常态
+- 2026-11-20 **文档** v0.1.1 product 增量 + development 四件套落档：新建 `product/v0.1.1/delta-v0.1.1.md`（FR-V011-01~03 / AC-V011-01~03，逐条声明取代的旧编号；v0.1.0 已 tag 发布故不追改其契约）；新建 `development/v0.1.1/`（architecture 增量含判定态与封顶态解耦设计、task-breakdown Step 9~14、testing-strategy 76 份双栏锚点、release-checklist 含 v0.1.0 六项欠账、refactor-plan 降耦清单）
+- 2026-11-20 **审查** 前后端耦合度专项审查（前端 6 页 2757 行 + 后端 38 文件，结论全部带 file:line 证据）：前端 6 类重复（3 页逐字重复的批次状态 effect、22 处错误文案、导出逻辑两份、轮询双启动路径与双 2000、错误码逃逸断言、重命名同文件两遍）；后端 5 类（同名 404 函数两份 + 5 处手写、RFC5987 构造两份、materials dict 两份、`"running"` 字面量散落 6 处、storage data 根三处）。抽出 refactor-plan.md，含 6 项 P0 + 6 项 P1 与 **9 项「明确不做」**（防过度抽取：三套状态 Tag 枚举域不同、`AntdApp.useApp()` 受 AntD 上下文限制、ProTable 两套泛型、上传串行链是事故防线等）
+- 2026-11-20 **发布** v0.1.0 打 tag 并推送 GitHub（github.com/didiyal/homework-grading）
+
+### 已知问题
+
+- **LLM 非确定性评分波动**：同一份作业重跑分数可能不同（模型特性）。验收锚点只核对数量级（异常分类计数、封顶人数），不逐分对齐；老师改分是最终裁决。
+- **串行批改耗时**：76 份约 20 分钟（LLM 逐生串行调用，一期不并发以避免限流）。并发化排在 v0.3.0。
+- **零鉴权 + CORS `allow_origins=["*"]`**：当前版本无登录，**仅限内网试用**，不得公网裸奔；v0.2.0 加 token 门。
+- **`.doc` 转换依赖外部工具**：antiword / LibreOffice 缺失时该格式落「格式未解析」并封顶基础分（不报错中断）；容器镜像默认只装 antiword（需保留内嵌图时用 `--build-arg WITH_LIBREOFFICE=true`）。
+- **`--workers 1` 不可改**：进程内 `_ACTIVE` 防双开 + daemon 线程模型，多 worker 会让同一批次被各起一条批改线程。
+- **前端表格两处视觉瑕疵（v0.1.0 遗留，非阻塞）**：结果页操作列 `width:90` 导致「改分/下载作业」换行挤压；统计页分数段图 y 轴自动上限偏高（柱值小时视觉不显）。列入 P2 待修。
 - 2026-11-21 **重构** v0.1.1 Step 12 公共组件抽取降耦实施完成（P-017 / #472，纯重构行为零变更）：前端 `hooks/useBatchStatus`（3 页重复 effect 收敛）+ `hooks/usePolling`（双启动路径与双 2000 收敛，卸载 clearInterval 统一）+ `shared/errorMessage`（22 处错误文案 → `errText`，消灭 `as Error & {code?}` 逃逸断言 → `isApiErrorCode`+`ErrorCode`）+ `api/{batches,contracts,grades,uploads}.ts` 端点层（26 处手拼 URL 收敛、导出逻辑两份 → `exportBatchXlsx` 且统一 `preferDisposition=true`）+ `components/PageState` + BatchListPage 重命名去重；后端 `app/repo.py`（404 单源，替代两份同名函数 + 5 处手写）+ `app/constants.py`（状态/分数常量单源，`"running"` 6 处收敛）+ `services/file_response.py`（RFC5987 单源）+ `_materials_dict` + `config.data_root()` 单源。验收：215 passed 全绿、`tests/` 零触碰、tsc 严格模式 + vite build、六页浏览器实测、12 端点 + 2 下载 + 4 个 404 API 冒烟
 - 2026-11-21 **修复** 契约页重试退路：`ContractPage` 的 `window.location.reload()` → 重新拉契约的 loader（整页重载绕过 router、丢失已填表单，且重载并不能修好真实原因）。本卡唯一可见行为变化
 - 2026-11-20 **新增** v0.1.1 Step 9~11 判定精化三合一实施完成（P-016 / #470）：215 passed（原 178 基线断言一条未改，仅 8 处 `score_one` 调用补 `capped=` 实参 + 新增 37 用例）。三项：①docx 内嵌图 `word/media/*` 落盘（`_extract_docx_media`，单图 20MB/总量 100MB 护栏）并入 `rec.file`，planner `_image_paths` 零改动即可筛到；②判定细分「有报告·无仓库地址」+ **判定态与封顶态解耦**（新增 `is_capped()` 谓词，`is_normal` 语义不动）；③`.doc` 三级转换（改名 docx 嗅探 → antiword → soffice）+ **OLE2 签名门**（防 soffice 对损坏文件假成功）

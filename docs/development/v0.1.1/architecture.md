@@ -215,3 +215,50 @@ ext == '.doc':
 2. `178 passed` 基线保持全绿（v0.1.1 新增 L1 用例后总数上升，但原 178 必须仍在其中且不降级）；
 3. 前端 `tsc --noEmit` + `vite build` 通过；
 4. 六个页面浏览器实测逐页走一遍（不靠单测覆盖交互）。
+
+---
+
+## 6. 部署形态（v0.1.1 发布收口新增）
+
+> 本节对应 [release-checklist.md](release-checklist.md) A/E 节；决策依据见 [../../decision-log.md](../../decision-log.md) D-2026-11-23-24。
+
+### 6.1 单镜像同域托管（默认形态）
+
+一个 Python 容器同时承载 **API** 与**前端 dist**，同域、免 CORS、免反向代理：
+
+```text
+浏览器 ──► :8000 ──► FastAPI
+                      ├─ /api/*         → 路由器（routers/）
+                      ├─ /assets/*      → StaticFiles(static/assets)
+                      └─ 其余路径        → SPA 回落 static/index.html
+```
+
+实现：`app/main.py` 末尾按 `backend/static/` 是否存在条件注册——目录不存在（开发态）自动跳过，不影响 API，也无需在测试里构造静态资源。
+
+**SPA 回落的必要条件**：该 catch-all 路由必须**最后注册**（FastAPI 按注册顺序匹配，此前所有 `/api` 路由优先命中）。副作用：未注册的 `/api/xxx` 会返回 index.html 而非 JSON 404——正常调用不会命中未注册路径，可接受。
+
+**路径穿越防护**：回落前校验 `resolve()` 后仍在 static 目录内。
+
+### 6.2 镜像与构建
+
+| 项 | 取值 | 理由 |
+|---|---|---|
+| 基础镜像 | `python:3.11-slim` | 项目要求 3.10+；服务器默认只有 Python 3.6.8，必须容器化 |
+| 运行用户 | `uid 1000`（非 root） | 沙箱化底线 |
+| **data 目录预建** | 镜像内 `mkdir -p /app/data/{uploads,outputs}` + `chown` | **命名卷首次创建时继承挂载点的属主**；若挂载点不存在，卷由 root 建出，非 root 进程 `PermissionError`（实测踩坑） |
+| `.doc` 工具 | `antiword`（必装，~2MB） | 真 OLE2 `.doc` 的主路径 |
+| LibreOffice | `ARG WITH_LIBREOFFICE=false` 可选 | 完整 office 约 +1.2GB；只有需要「保留 .doc 内嵌图」的 soffice 路才需要 |
+| 包源 | apt/pip 均走 `mirrors.aliyun.com` | 实测 `deb.debian.org` 38KB/s vs 阿里云 11.7MB/s（差 300 倍），国内机器不换源构建会卡死 |
+| 镜像体积 | 384MB（不带 office） | |
+| 启动命令 | `uvicorn --workers 1` | 硬约束：进程内 `_ACTIVE` 防双开 + daemon 线程模型 |
+
+### 6.3 网络与端口
+
+- 容器 `8000:8000`；`extra_hosts: host.docker.internal:host-gateway` 供容器内访问宿主机 MySQL。
+- 宿主机若已有站点占用 80/443，保持不动，直接用 `:8000` 访问（不改既有 nginx 站点，风险最低）。
+- 需要域名/HTTPS 时再加独立 nginx server 块反代到 8000（`client_max_body_size 210m`、`proxy_read_timeout 300s`——契约合并 LLM 调用最长 180s）。
+- **云服务器需另开放安全组端口**：阿里云安全组独立于 iptables，实测服务器自访问公网 IP:8000 也不通即为安全组拦截。
+
+### 6.4 与测试的关系
+
+静态托管是**条件注册**，测试环境无 `static/` 目录 ⇒ 不注册 catch-all ⇒ 既有 `215 passed` 一条不受影响（已验证）。若要测同域托管本身，起服务后手工验四项：`/` → index.html、`/api/health` → JSON、`/batches/26/results` → 200 HTML、`/assets/*.js` → 200 JS。
