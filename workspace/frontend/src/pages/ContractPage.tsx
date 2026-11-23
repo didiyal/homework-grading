@@ -3,9 +3,11 @@
  * StepsForm 三步：
  *   ① 表单：assignment_type Radio（报告类/编程类）、severity Radio（宽松/适中/严格）、
  *      base_score ProFormDigit 0-100、topic_keywords Select mode="tags"、extra_requirements TextArea
- *   ② 合并契约预览：元信息一行 + 评分维度表格（权重/评分要点/本次调整）
- *      + 权重合计校验 + 折叠完整契约文本；无 dimensions 时回退原 Descriptions 样式
- *   ③ 确认门：ProFormCheckbox「我已核对全部条款」validator 不勾不跳步 + 提交 Modal.confirm
+ *   ② 合并契约预览 + 确认门：元信息一行 + 评分维度表格（权重/评分要点/本次调整）
+ *      + 权重合计校验 + 折叠完整契约文本；无 dimensions 时回退原 Descriptions 样式；
+ *      底部确认门：ProFormCheckbox「我已核对全部条款」validator 不勾不提交
+ *      + 总 onFinish 叠 Modal.confirm（2026-11-23 用户定：勾选并入第 2 步底部，
+ *      不再单独占一步，三步流程并为两步）
  *
  * 红线：PUT /api/contracts/{id} 是同步 LLM 调用 ~10s——按钮 loading +
  * 文案「正在生成合并契约…」，严禁重复提交（submitter render 里 loading=merging 锁）。
@@ -20,7 +22,8 @@
  *   onClick 的 void 吞掉 → 「点击没反应、PUT 不发」（用户实测 bug 根因）；
  * - 每步元素 props（含 onFinish）经 StepFormProvide 注入 StepForm，校验通过
  *   → onFinish 返回 true → next() 进下一步；
- * - 最后一步不传 per-step onFinish → 总 onFinish 接收全表单值（含 ack）。
+ * - 最后一步不传 per-step onFinish → 总 onFinish 接收全表单值（含 ack，
+ *   ack 现寄宿在第 2 步/末步表单里）。
  */
 import { useCallback, useEffect, useState } from 'react'
 import {
@@ -304,7 +307,7 @@ export default function ContractPage() {
                 </Button>,
               ]
             }
-            // 第 2/3 步：默认 上一步/下一步/提交（LLM 调用期正常不会停留在此）
+            // 第 2 步（末步）：默认 上一步/提交（LLM 调用期正常不会停留在此）
             return dom
           },
         }}
@@ -497,29 +500,32 @@ export default function ContractPage() {
               尚未生成合并契约，请回到上一步点击「生成合并契约」。
             </Typography.Text>
           )}
-        </StepsForm.StepForm>
 
-        {/* —— 第 3 步：确认门（不勾不跳步；总 onFinish 里再叠 Modal.confirm）—— */}
-        <StepsForm.StepForm style={{ maxWidth: 640 }}>
-          <Alert
-            type="warning"
-            showIcon
-            message="确认后契约即锁定生效；如需调整请回上一步重新生成。"
-            style={{ marginBottom: 16 }}
-          />
-          <ProFormCheckbox
-            name="ack"
-            rules={[
-              {
-                validator: (_, value) =>
-                  value
-                    ? Promise.resolve()
-                    : Promise.reject(new Error('请勾选「我已核对全部条款」后才能确认')),
-              },
-            ]}
-          >
-            我已核对全部条款
-          </ProFormCheckbox>
+          {/* —— 确认门并入第 2 步底部（2026-11-23 用户定，原第 3 步撤销）——
+              未生成契约时不渲染勾选（总 onFinish 仍拦「请先生成合并契约」）—— */}
+          {merged ? (
+            <>
+              <Alert
+                type="warning"
+                showIcon
+                message="确认后契约即锁定生效；如需调整请回上一步重新生成。"
+                style={{ marginBottom: 16, marginTop: 8 }}
+              />
+              <ProFormCheckbox
+                name="ack"
+                rules={[
+                  {
+                    validator: (_, value) =>
+                      value
+                        ? Promise.resolve()
+                        : Promise.reject(new Error('请勾选「我已核对全部条款」后才能确认')),
+                  },
+                ]}
+              >
+                我已核对全部条款
+              </ProFormCheckbox>
+            </>
+          ) : null}
         </StepsForm.StepForm>
       </StepsForm>
     </PageContainer>
