@@ -277,10 +277,9 @@ export default function ContractPage() {
           if (!ok) return false
           try {
             await confirmContract(id)
-            message.success('契约已确认')
-            setConfirmed(true)
-            setMerged(null)
-            setCurrent(0)
+            message.success('契约已确认，请发起批改')
+            // 2026-11-23 用户定：确认后直接进批改发起页，不停留在契约页结果态
+            navigate(`/batches/${id}/progress`)
             return true
           } catch (err) {
             message.error(errText(err, '确认失败'))
