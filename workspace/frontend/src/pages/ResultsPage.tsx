@@ -12,6 +12,8 @@ import {
   App as AntdApp,
   Button,
   Empty,
+  Image,
+  Modal,
   Space,
   Spin,
   Statistic,
@@ -36,10 +38,15 @@ import { useParams } from 'react-router-dom'
 import './ResultsPage.css'
 import StepBar from '../components/StepBar'
 import { exportBatchXlsx, getResults, getReview, getStats } from '../api/batches'
-import { downloadSubmissionFile, patchGrade } from '../api/grades'
+import {
+  downloadSubmissionFile,
+  getGradePreview,
+  gradeMediaUrl,
+  patchGrade,
+} from '../api/grades'
 import { useBatchStatus } from '../hooks/useBatchStatus'
 import { errText } from '../shared/errorMessage'
-import type { ResultRow, ReviewItem, Stats } from '../api/types'
+import type { GradePreview, ResultRow, ReviewItem, Stats } from '../api/types'
 
 /** 结果行状态 → 四色 Tag（§4：正常绿/异常橙/失败红/已人工改分蓝） */
 function gradeTag(row: ResultRow) {
@@ -83,6 +90,14 @@ export default function ResultsPage() {
 
   // 改分 ModalForm 当前编辑行（null=关闭）
   const [editing, setEditing] = useState<ResultRow | null>(null)
+
+  // 复核清单预览 Modal（P-022）：只读拉取模型实际看到的内容；关闭即清状态
+  const [previewing, setPreviewing] = useState<ReviewItem | null>(null)
+  const [previewData, setPreviewData] = useState<GradePreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState<string | null>(null)
+  // 请求序号：关闭后到达的迟到响应不得回填（关闭即清状态）
+  const previewSeqRef = useRef(0)
 
   const loadStats = useCallback(async () => {
     setStatsLoading(true)
@@ -145,6 +160,43 @@ export default function ResultsPage() {
       // 后端 400 score_out_of_range 等，直接透出中文 message
       message.error(errText(err, '改分失败'))
       return false
+    }
+  }
+
+  /** 打开预览：拉取只读预览数据（失败在 Modal 内显示 errText，不阻塞列表） */
+  const openPreview = async (row: ReviewItem) => {
+    const seq = previewSeqRef.current + 1
+    previewSeqRef.current = seq
+    setPreviewing(row)
+    setPreviewData(null)
+    setPreviewError(null)
+    setPreviewLoading(true)
+    try {
+      const data = await getGradePreview(row.grade_id)
+      if (previewSeqRef.current === seq) setPreviewData(data)
+    } catch (err) {
+      if (previewSeqRef.current === seq) setPreviewError(errText(err, '预览加载失败'))
+    } finally {
+      if (previewSeqRef.current === seq) setPreviewLoading(false)
+    }
+  }
+
+  /** 关闭预览并清空全部状态（含防迟到响应回填） */
+  const closePreview = () => {
+    previewSeqRef.current += 1
+    setPreviewing(null)
+    setPreviewData(null)
+    setPreviewError(null)
+    setPreviewLoading(false)
+  }
+
+  /** 下载作业原文件（复核行与批改结果行共用同一端点层函数） */
+  const handleDownload = async (r: ReviewItem) => {
+    try {
+      await downloadSubmissionFile(r.grade_id, `${r.sid}-${r.name}`)
+      message.success('作业文件已开始下载')
+    } catch (err) {
+      message.error(errText(err, '下载失败'))
     }
   }
 
@@ -281,6 +333,20 @@ export default function ResultsPage() {
       dataIndex: 'final_score',
       width: 90,
       render: (_, r) => r.final_score ?? '-',
+    },
+    {
+      title: '操作',
+      width: 120,
+      render: (_, r) => (
+        <Space size={8}>
+          <a key="preview" onClick={() => void openPreview(r)}>
+            预览
+          </a>
+          <a key="download" onClick={() => void handleDownload(r)}>
+            <DownloadOutlined /> 下载
+          </a>
+        </Space>
+      ),
     },
   ]
 
@@ -424,6 +490,84 @@ export default function ResultsPage() {
           placeholder="修改评语（选填；留空则保留原评语）"
         />
       </ModalForm>
+
+      {/* 作业预览 Modal（P-022，自定义只读）：模型实际看到的全文 + 已落盘内嵌图。
+          不做 Word 排版渲染（那是「下载」的职责）；footer=null 关闭即清状态 */}
+      <Modal
+        title={`${previewing?.sid ?? ''} ${previewing?.name ?? ''} · 作业预览`}
+        open={previewing !== null}
+        width={880}
+        footer={null}
+        onCancel={closePreview}
+        destroyOnHidden
+      >
+        {previewLoading ? (
+          <Spin style={{ display: 'block', margin: '60px auto' }} />
+        ) : previewError ? (
+          <Typography.Text type="danger">{previewError}</Typography.Text>
+        ) : previewData ? (
+          <>
+            <Space size={16} wrap style={{ marginBottom: 12 }}>
+              <Typography.Text>文件名：{previewData.file_name}</Typography.Text>
+              <Typography.Text>格式：{previewData.ext || '-'}</Typography.Text>
+              <Typography.Text>正文长度：{previewData.text_len} 字</Typography.Text>
+              {previewData.parse_note ? (
+                <Typography.Text style={{ color: '#fa8c16' }}>
+                  解析备注：{previewData.parse_note}
+                </Typography.Text>
+              ) : null}
+              <Typography.Text>文档判定：{previewData.doc_status ?? '-'}</Typography.Text>
+            </Space>
+            <div
+              style={{
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                overflow: 'auto',
+                maxHeight: '55vh',
+                background: '#fafafa',
+                border: '1px solid #f0f0f0',
+                borderRadius: 6,
+                padding: 12,
+                fontSize: 13,
+                lineHeight: 1.7,
+              }}
+            >
+              {previewData.text || '（无正文）'}
+            </div>
+            {previewData.truncated ? (
+              <Typography.Text type="warning" style={{ display: 'block', marginTop: 8 }}>
+                正文过长已截断，完整内容请下载原文件
+              </Typography.Text>
+            ) : null}
+            {previewData.images.length > 0 ? (
+              <div style={{ marginTop: 16 }}>
+                <Typography.Text strong>
+                  内嵌图片（{previewData.images.length}）
+                </Typography.Text>
+                {/* 缩略图点击放大；src 统一走 gradeMediaUrl（文件名含中文/#/@ 需编码） */}
+                <Image.PreviewGroup>
+                  <Space wrap size={12} style={{ marginTop: 8 }}>
+                    {previewData.images.map((img) => (
+                      <Image
+                        key={img.name}
+                        src={gradeMediaUrl(previewData.grade_id, img.name)}
+                        alt={img.name}
+                        width={140}
+                        style={{
+                          objectFit: 'contain',
+                          background: '#fafafa',
+                          border: '1px solid #f0f0f0',
+                          borderRadius: 4,
+                        }}
+                      />
+                    ))}
+                  </Space>
+                </Image.PreviewGroup>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+      </Modal>
     </PageContainer>
   )
 }

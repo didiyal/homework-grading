@@ -123,6 +123,32 @@ export interface ReviewItem {
   error_message: string | null
 }
 
+/** 预览内嵌图：GET /api/grades/{id}/preview 的 images 元素（P-022） */
+export interface PreviewImage {
+  name: string
+  url: string
+}
+
+/**
+ * 作业预览：GET /api/grades/{grade_id}/preview（P-022）。
+ * text = 同一解析管线重放得到的全文（响应上限 60000 字符）；text_len 为全文真实长度；
+ * images 只列 parse 阶段已落盘的内嵌图（不含 Word 排版渲染，渲染由下载承担）。
+ */
+export interface GradePreview {
+  ok: true
+  grade_id: number
+  sid: string
+  name: string
+  file_name: string
+  ext: string
+  text: string
+  text_len: number
+  truncated: boolean
+  parse_note: string | null
+  doc_status: string | null
+  images: PreviewImage[]
+}
+
 /** 对账三分组：GET /api/batches/{id}/reconciliation（FR-06/07） */
 export interface ReconciliationEntry {
   sid: string
