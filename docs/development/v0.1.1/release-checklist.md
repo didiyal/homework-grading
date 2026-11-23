@@ -6,15 +6,15 @@
 
 ## A 环境（继承 v0.1.0 欠账）
 
-- [ ] `.env.example` 落盘 `workspace/backend/.env.example`：键齐全（`DATABASE_URL` / `DATA_DIR` / `LLM_PROVIDER` / `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_DISABLE_THINKING`），值为占位或空，**无真实 key**
-- [ ] 根 `README.md` 部署手册：环境要求 → MySQL 初始化 → alembic 迁移 → 后端启动 → 前端构建与静态部署 → data 目录 → 已知约束
-- [ ] venv 与 `requirements.txt` 一致，解释器锁定（坑 #21）
-- [ ] MySQL 连接通；`alembic upgrade head` 后 **`alembic downgrade -1` → `upgrade head` 往返演练**通过（记录实际输出到本节备注）
+- [x] `.env.example` 落盘 `workspace/backend/.env.example`：键齐全（`DATABASE_URL` / `DATA_DIR` / `LLM_PROVIDER` / `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL` / `LLM_DISABLE_THINKING`），值为占位或空，**无真实 key**
+- [x] 根 `README.md` 部署手册：环境要求 → MySQL 初始化 → alembic 迁移 → 后端启动 → 前端构建与静态部署 → data 目录 → 已知约束（含 Docker / 反向代理 / 裸机三种形态）
+- [x] venv 与 `requirements.txt` 一致，解释器锁定（坑 #21）
+- [x] MySQL 连接通；**`alembic downgrade -1` → `upgrade head` 往返演练通过**（详见下方备注「迁移演练」）
 - [ ] LLM key 经环境变量注入（未硬编码、未入库）；GLM 端点连通冒烟通过
-- [ ] `data/uploads` / `data/outputs` 可写，磁盘余量 ≥1GB
-- [ ] **uvicorn `--workers 1` 硬约束**写入 README（进程内 `_ACTIVE` 防双开 + daemon 线程模型，多 worker 会双开批改线程）
-- [ ] 零鉴权 + CORS `allow_origins=["*"]` **仅限内网**，README 明写「不得公网裸奔」，v0.2 加 token 门
-- [ ] 前端 `dist` 静态部署验证：`vite build` 产物起静态服务 + 指向真后端，六页冒烟通过
+- [x] `data/uploads` / `data/outputs` 可写，磁盘余量 ≥1GB
+- [x] **uvicorn `--workers 1` 硬约束**写入 README（进程内 `_ACTIVE` 防双开 + daemon 线程模型，多 worker 会双开批改线程）
+- [x] 零鉴权 + CORS `allow_origins=["*"]` **仅限内网**，README 明写「不得公网裸奔」，v0.2 加 token 门
+- [x] 前端 `dist` 静态部署验证：`vite build` 产物由 FastAPI 同域托管（`/` → index.html、`/api/*` → JSON、`/batches/{id}/results` → SPA 回落 200、`/assets/*.js` → 3.7MB 正常）；六页冒烟通过
 
 ## B 功能验收（v0.1.0 AC 全量抽验）
 

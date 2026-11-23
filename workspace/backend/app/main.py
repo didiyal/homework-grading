@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -85,3 +86,36 @@ app.include_router(roster.router)
 app.include_router(contracts.router)
 app.include_router(results.router)
 app.include_router(export.router)
+
+
+# —— 前端静态托管（同域部署，免 CORS；v0.1.1 发布收口新增）——
+# 容器/单机部署时把前端 dist 拷到 backend/static/ 即可：/api/* 走上面路由，
+# 其余路径回落到 index.html（SPA history 路由需要）。dist 不存在时（开发态）
+# 自动跳过，不影响 API 服务。
+_STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+if _STATIC_DIR.is_dir():
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    # 静态资源（/assets/*）：目录缺失时跳过挂载（防 dist 结构异常导致启动失败）
+    if (_STATIC_DIR / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=_STATIC_DIR / "assets"), name="assets")
+
+    @app.get("/{full_path:path}")
+    def spa_fallback(full_path: str) -> FileResponse:
+        """SPA 回落：非 /api 路径优先命中真实文件，否则回 index.html（前端路由接管）。
+
+        本路由注册在最后——此前所有 /api 路由按注册顺序优先命中；
+        未注册的 /api 路径会落到这里（返回 index.html），前端拿到 200 非 JSON 会报
+        「响应格式异常」，可接受（正常调用不会命中未注册路径）。
+        """
+        candidate = _STATIC_DIR / full_path
+        try:
+            resolved = candidate.resolve()
+            in_dir = _STATIC_DIR.resolve() in resolved.parents
+        except OSError:
+            in_dir = False
+        # 只放行 static 目录内的真实文件（防路径穿越）
+        if full_path and in_dir and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(_STATIC_DIR / "index.html")

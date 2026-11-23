@@ -1,0 +1,44 @@
+# 课程作业批改学情分析系统 — Docker 部署（v0.1.1）
+#
+# 用法（在 workspace/backend 目录）：
+#   1. 准备前端产物： mkdir -p static && cp -r ../frontend/dist/* static/
+#   2. 准备环境变量： cp .env.example .env && 填入真实值（DB / LLM key）
+#   3. 构建启动：     docker compose up -d --build
+#   4. 首次迁移：     docker compose exec app alembic upgrade head
+#   5. 验证：         curl http://127.0.0.1:8000/api/health
+#
+# 端口：默认 8000（服务器 80 已被既有站点占用，不冲突）。如需对外暴露，
+#       由宿主机 nginx 反代到 8000（见 README 部署手册）。
+
+services:
+  app:
+    build: .
+    image: grading:v0.1.1
+    container_name: grading-app
+    restart: unless-stopped
+    # 注意：不要改 --workers（Dockerfile CMD 已锁 1）
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      # 容器内数据库走宿主机的 MySQL（host 网络模式见下，或改成 172.17.0.1）
+      # .env 里的 DATABASE_URL 若已写 127.0.0.1，容器内需改为 host 网桥地址。
+      DATA_DIR: /app/data
+      TZ: Asia/Shanghai
+    volumes:
+      # 上传/导出文件持久化（容器重建不丢）
+      - grading-data:/app/data
+    # 宿主机 MySQL 监听 0.0.0.0:3306，容器内经网桥访问：
+    # 若使用 host 网络模式则直接 127.0.0.1。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  grading-data:

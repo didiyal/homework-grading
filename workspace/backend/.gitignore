@@ -9,3 +9,6 @@ __pycache__/
 
 # 运行期数据：文件本体落盘，不入 Git
 data/
+
+# 部署构建产物：前端 dist 拷入 static/ 后才构建镜像，产物不入库
+static/
