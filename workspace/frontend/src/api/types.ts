@@ -76,6 +76,8 @@ export interface Progress {
   total: number
   current_sid: string | null
   failures: ProgressFailure[]
+  /** 批次级失败原因（mark_batch_failed 写入 snapshot['error']；无记录时 null/缺省） */
+  error?: string | null
 }
 
 /** 结果页行：GET /api/batches/{id}/results 元素（FR-19 展示口径） */

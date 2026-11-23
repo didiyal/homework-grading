@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.constants import BatchStatus, GradeStatus
@@ -44,7 +45,7 @@ from app.engine.tools import repo_check as repo_check_tool
 from app.engine.tools.doc_status import is_capped, is_normal
 from app.errors import AppError
 from app.models import Batch, BatchStat, Grade, ScoringContract, Student, Submission
-from app.services.reconciliation import reconcile
+from app.services.reconciliation import persist_reconciliation
 from app.services.storage import resolve_data_path
 
 logger = logging.getLogger("grading.planner")
@@ -137,6 +138,45 @@ def _record_to_dict(rec) -> dict:
     }
 
 
+def _get_or_create_student(db: Session, batch_id: int, sid: str, name: str) -> Student:
+    """取/建学生行（P-021 并发兜底）：同一 (batch_id, sid) 被其他写者抢先插入时复用。
+
+    - 正常路径：不存在则 INSERT（flush 拿 id 供 Submission 挂靠）；
+    - 并发路径：INSERT 撞唯一键 uq_student_batch_sid → 回滚到保存点（不污染本轮
+      已写入的其他学生/提交），再以「当前读」取并发写者刚提交的行继续；
+    - 仅捕获 IntegrityError，且只在该键确实存在时复用；其余异常原样上抛
+      （批次级失败语义不变）。
+    """
+    student = (
+        db.query(Student)
+        .filter(Student.batch_id == batch_id, Student.sid == sid)
+        .first()
+    )
+    if student is not None:
+        return student
+
+    student = Student(batch_id=batch_id, sid=sid, name=name)
+    try:
+        with db.begin_nested():
+            db.add(student)
+            db.flush()
+        return student
+    except IntegrityError:
+        # 保存点已回滚（student 退化为 transient）；重新取并发写者已提交的行。
+        # FOR UPDATE = 当前读：MySQL REPEATABLE READ 下普通 SELECT 仍看事务快照，
+        # 读不到并发提交的新行；SQLite 不支持该子句时由方言忽略。
+        student = (
+            db.query(Student)
+            .filter(Student.batch_id == batch_id, Student.sid == sid)
+            .with_for_update()
+            .first()
+        )
+        if student is None:
+            raise  # 不是「同键并发插入」→ 保持原异常上抛
+        logger.info("批次 %s 学生 %s 并发插入冲突，复用已有行", batch_id, sid)
+        return student
+
+
 # ---------- 第 1 步：parse_zip 入库（独立端点与计划共用） ----------
 def parse_and_persist(batch: Batch, db: Session, services: PlanServices | None = None) -> dict:
     """parse_zip → Student/Submission 幂等入库（对账联动与批改计划的共用前置）。
@@ -146,7 +186,7 @@ def parse_and_persist(batch: Batch, db: Session, services: PlanServices | None =
     - 未命中学号的记录（sid=''，名单外/无法识别）不入库——无法挂 Grade，计入 skipped
       （FR-07 名单外口径由对账的 extra 组承接「有 sid 但不在名册」的提交）；
     - 已有花名册学生行的姓名不覆盖（对账写入的真名优先于文件名派生名）；
-    - 解析 commit 成功后自动触发对账（reconcile）刷新 Student.status=
+    - 解析 commit 成功后自动触发对账（persist_reconciliation）刷新 Student.status=
       present/missing/extra（对账自动挂载：统计页/对账页不再依赖老师手动触发）；
       对账失败不阻断解析主流程——花名册未上传时 roster_not_found 是常态，
       其余异常 logger.warning 留痕后跳过，Student.status 保持入库时的值。
@@ -175,15 +215,7 @@ def parse_and_persist(batch: Batch, db: Session, services: PlanServices | None =
             skipped += 1
             continue
         by_sid[rec.sid] = rec
-        student = (
-            db.query(Student)
-            .filter(Student.batch_id == batch.id, Student.sid == rec.sid)
-            .first()
-        )
-        if student is None:
-            student = Student(batch_id=batch.id, sid=rec.sid, name=rec.name)
-            db.add(student)
-            db.flush()  # 拿 student.id 供 Submission 挂靠
+        student = _get_or_create_student(db, batch.id, rec.sid, rec.name)
         rel_path = f"uploads/{batch.id}/_extracted/{_primary_basename(rec)}"
         sub = db.query(Submission).filter(Submission.student_id == student.id).first()
         if sub is None:
@@ -205,12 +237,12 @@ def parse_and_persist(batch: Batch, db: Session, services: PlanServices | None =
     db.commit()
 
     # —— 解析 commit 后独立触发对账（自动挂载，幂等）——
-    # 事务边界：reconcile 内部自带 commit，必须放在 parse commit 之后独立调用，
-    # 避免半截事务缠绕；失败（花名册未上传的 roster_not_found 是常态路径，
-    # 其他如 xlsx 缺列 400）只留痕不阻断解析——Student.status 保持入库值，
-    # 老师上传花名册后下次解析/手动对账仍会刷新。
+    # 事务边界：persist_reconciliation 内部自带 commit，必须放在 parse commit
+    # 之后独立调用，避免半截事务缠绕；失败（花名册未上传的 roster_not_found
+    # 是常态路径，其他如 xlsx 缺列 400）只留痕不阻断解析——Student.status
+    # 保持入库值，老师上传花名册后下次解析/手动对账仍会刷新。
     try:
-        reconcile(db, batch.id)
+        persist_reconciliation(db, batch.id)
     except Exception as exc:  # noqa: BLE001  对账失败不阻断解析主流程
         logger.warning(
             "批次 %s 解析后自动对账跳过：%s", batch.id, error_text(exc)

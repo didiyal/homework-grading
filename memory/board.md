@@ -8,7 +8,7 @@
 
 ## 当前阶段
 
-**v0.1.0 已发布（tag `v0.1.0` → `aea40d3`，已推 GitHub）→ v0.1.1「判定精化 + 降耦」代码已全部实施并验收（215 passed），剩余 76 份锚点复现 + 打 tag `v0.1.1`**。
+**v0.1.0 已发布（tag `v0.1.0` → `aea40d3`，已推 GitHub）→ v0.1.1「判定精化 + 降耦 + 中间产物清理」代码已全部实施并验收（229 passed，P-021 修复用户实测踩中的批改失败死态），剩余 76 份锚点复现 + 打 tag `v0.1.1`**。
 
 ## 角色分工（2026-11-12 用户定，长期）
 
@@ -33,6 +33,8 @@
 - [x] v0.1.1 Step 9~11：判定精化三合一（P-016 / commit 1467d2d，215 passed）
 - [x] v0.1.1 Step 12：降耦重构（P-017 / commit ca6434c，tests 零触碰 + 六页实测）
 - [x] v0.1.1 Step 13：发布收口（.env.example / 根 README / downgrade 往返演练 / 同域 dist 托管 / Dockerfile+compose / 服务器部署验证后拆除）
+- [x] v0.1.1 P-020 中间产物清理（parse 前 rmtree `_extracted` + 换格式清旧文件 + parse running 409 门）
+- [x] v0.1.1 P-021 批改失败死态修复（对账 GET 只读 + savepoint 兜底 + failed 可重跑 + 失败原因透出，229 passed，决策 D-2026-11-23-26）
 - [ ] v0.1.1 Step 14：76 份锚点反填（需全量重批批次 26，真 LLM 约 20 分钟）+ 打 tag `v0.1.1`
 - [ ] 用户提交任务书（材料已备）
 - [ ] 开题报告（academic/ 下一步，从 PRD + 文献提炼）

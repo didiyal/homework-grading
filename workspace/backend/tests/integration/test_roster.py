@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
 from app.models import Batch, Student, Submission
+from app.services.reconciliation import persist_reconciliation
 
 
 # ---------- 测试文件现场生成（真实字节） ----------
@@ -195,6 +196,9 @@ def test_reconciliation_present3_missing2(client, db):
     assert body["ok"] is True
     assert body["total"] == 5
 
+    # P-021：GET 只读；以下「结果落库」断言改由显式写路径承接（断言本身不变）
+    persist_reconciliation(db, batch_id)
+
     present_sids = [s["sid"] for s in body["present"]]
     missing_sids = [s["sid"] for s in body["missing"]]
     assert sorted(present_sids) == ["2023110101", "2023110103", "2023110105"]
@@ -223,6 +227,9 @@ def test_reconciliation_extra_not_counted_missing(client, db):
     resp = client.get(f"/api/batches/{batch_id}/reconciliation")
     assert resp.status_code == 200
     body = resp.json()
+
+    # P-021：GET 只读；以下「status=extra」落库断言改由显式写路径承接
+    persist_reconciliation(db, batch_id)
 
     # extra 单列，含学号/姓名/来源文件
     assert len(body["extra"]) == 1
@@ -253,6 +260,9 @@ def test_reconciliation_idempotent_repeat_call(client, db):
     second = client.get(f"/api/batches/{batch_id}/reconciliation").json()
     assert first["present"] == second["present"]
     assert first["missing"] == second["missing"]
+    # P-021：GET 只读；幂等写路径显式调用两次（断言本身不变）
+    persist_reconciliation(db, batch_id)
+    persist_reconciliation(db, batch_id)
     assert db.query(Student).filter(Student.batch_id == batch_id).count() == 5
 
 

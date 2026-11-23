@@ -6,6 +6,12 @@
 已交判定（本 Step）：取 Student 表里该批次的已有学生（Step 3 parse_zip
 入库后自然联动——同一函数无须改动）。名单外 = 提交 sid ∉ 花名册。
 
+两层接口（P-021：GET 必须只读，写库只走显式写路径）：
+- compute_reconciliation(db, batch_id)：纯读——解析花名册 + 组装三分组，
+  不 add/flush/commit 任何行；GET /api/batches/{id}/reconciliation 走这里；
+- persist_reconciliation(db, batch_id)：compute 结果 + 写回 RosterStudent /
+  Student.status（幂等，可重复调用）；parse_and_persist 末尾走这里。
+
 写库语义（幂等，可重复调用）：
 - 花名册学生全部补齐进 Student 表（存在则更新姓名，防重传名册后姓名变更）；
 - Student.status 按对账结果刷新：present / missing / extra（名单外提交，FR-07）；
@@ -57,12 +63,13 @@ def _submitted_sids(db: Session, batch_id: int) -> dict[str, Student]:
     return {s.sid: s for s in rows}
 
 
-def reconcile(db: Session, batch_id: int) -> dict:
-    """对账主流程，返回 {"present": [...], "missing": [...], "extra": [...], ...}。
+def _analyze_reconciliation(
+    db: Session, batch_id: int
+) -> tuple[dict, Roster, dict[str, str], dict[str, Student], set[str]]:
+    """对账纯读内核：返回 (结果 dict, 花名册, 名册映射, 已交映射, 名册 sid 集合)。
 
-    - present/missing 元素：{"sid", "name"}，按花名册行序；
-    - extra 元素：{"sid", "name", "file"}，file = 提交来源文件名（截 basename）；
-    - 同时把结果持久化：Student 表补齐名单学生并刷新 status。
+    只做查询与 xlsx 解析，不产生任何数据库写操作；写路径与读路径共用本内核，
+    保证「GET 返回的三分组」与「persist 写回依据」完全同源。
     """
     batch = db.get(Batch, batch_id)
     if batch is None:
@@ -76,19 +83,6 @@ def reconcile(db: Session, batch_id: int) -> dict:
     roster_map: dict[str, str] = {}
     for row in roster_rows:
         roster_map[row["sid"]] = row["name"]
-
-    # 名单入库：RosterStudent 逐行 upsert（唯一约束 roster_id+sid）
-    for sid, name in roster_map.items():
-        rs = (
-            db.query(RosterStudent)
-            .filter(RosterStudent.roster_id == roster.id, RosterStudent.sid == sid)
-            .first()
-        )
-        if rs is None:
-            db.add(RosterStudent(roster_id=roster.id, sid=sid, name=name))
-        else:
-            rs.name = name
-    db.flush()
 
     # 已交：有 Submission 记录的学生（Step 3 parse_zip 入库后的自然结果）
     submitted_by_sid = _submitted_sids(db, batch_id)
@@ -116,6 +110,51 @@ def reconcile(db: Session, batch_id: int) -> dict:
                 file_name = Path(sub.file_path).name
             extra.append({"sid": sid, "name": student.name, "file": file_name})
 
+    result = {
+        "batch_id": batch_id,
+        "roster_id": roster.id,
+        "total": len(roster_map),
+        "present": present,
+        "missing": missing,
+        "extra": extra,
+    }
+    return result, roster, roster_map, submitted_by_sid, roster_sid_set
+
+
+def compute_reconciliation(db: Session, batch_id: int) -> dict:
+    """纯读对账：返回三分组，**不写任何数据库行**（GET 端点专用）。
+
+    返回结构与 persist_reconciliation 完全一致：
+    - present/missing 元素：{"sid", "name"}，按花名册行序；
+    - extra 元素：{"sid", "name", "file"}，file = 提交来源文件名（截 basename）；
+    - 另含 batch_id / roster_id / total。
+    """
+    return _analyze_reconciliation(db, batch_id)[0]
+
+
+def persist_reconciliation(db: Session, batch_id: int) -> dict:
+    """对账写路径：compute 结果 + 把结果持久化（幂等，可重复调用）。
+
+    - RosterStudent 逐行 upsert（唯一约束 roster_id+sid）；
+    - Student 表补齐名单学生并刷新 status；名单外学生标 extra。
+    """
+    result, roster, roster_map, submitted_by_sid, roster_sid_set = (
+        _analyze_reconciliation(db, batch_id)
+    )
+
+    # 名单入库：RosterStudent 逐行 upsert（唯一约束 roster_id+sid）
+    for sid, name in roster_map.items():
+        rs = (
+            db.query(RosterStudent)
+            .filter(RosterStudent.roster_id == roster.id, RosterStudent.sid == sid)
+            .first()
+        )
+        if rs is None:
+            db.add(RosterStudent(roster_id=roster.id, sid=sid, name=name))
+        else:
+            rs.name = name
+    db.flush()
+
     # —— 结果写回（幂等）——
     # 批次内已有 Student 全量映射（含首轮对账补进的缺交学生），upsert 防重插
     existing_students = {
@@ -137,11 +176,9 @@ def reconcile(db: Session, batch_id: int) -> dict:
             student.status = STATUS_EXTRA
     db.commit()
 
-    return {
-        "batch_id": batch_id,
-        "roster_id": roster.id,
-        "total": len(roster_map),
-        "present": present,
-        "missing": missing,
-        "extra": extra,
-    }
+    return result
+
+
+def reconcile(db: Session, batch_id: int) -> dict:
+    """兼容旧入口：等价 persist_reconciliation（写库语义与返回结构不变）。"""
+    return persist_reconciliation(db, batch_id)

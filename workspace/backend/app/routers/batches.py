@@ -9,7 +9,8 @@
   供对账联动与预览；start 的固定计划内会幂等重解析，未预 parse 也能直接 start
   （设计取舍注明：独立端点 = 老师在契约配置前就能看到名单/对账）。
 - POST /api/batches/{id}/start：发起后台批改（契约未确认 403；已在跑 409）。
-- GET  /api/batches/{id}/progress：进度轮询 {status, done, total, current_sid, failures}。
+- GET  /api/batches/{id}/progress：进度轮询
+  {status, done, total, current_sid, failures, error}（error = 批次级失败原因）。
 """
 from __future__ import annotations
 
@@ -233,7 +234,7 @@ def start_batch_route(batch_id: int, db: Session = Depends(get_db)) -> dict:
 
 @router.get("/{batch_id}/progress")
 def batch_progress(batch_id: int, db: Session = Depends(get_db)) -> dict:
-    """进度轮询（FR-11/12/13）：状态机 + 计数 + 当前学号 + 失败清单。"""
+    """进度轮询（FR-11/12/13）：状态机 + 计数 + 当前学号 + 失败清单 + 批次级失败原因。"""
     get_batch_or_404(db, batch_id)
     data = read_progress(db, batch_id)
     return {"ok": True, **data}

@@ -10,6 +10,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import {
+  Alert,
   App as AntdApp,
   Button,
   Empty,
@@ -124,12 +125,17 @@ export default function ProgressPage() {
   /** 发起批改：Modal.confirm → POST start → 开始轮询 */
   const handleStart = () => {
     modal.confirm({
-      title: status === 'done' ? '重新批改（全量重跑）？' : '发起批改？',
+      title:
+        status === 'done' || status === 'failed'
+          ? '重新批改（全量重跑）？'
+          : '发起批改？',
       content:
         status === 'done'
           ? '将清空现有全部评分（含人工改分记录）并逐个重新调用大模型评分，耗时与人数相关；批改中不可删除批次。'
-          : '将对全部学生逐个调用大模型评分，耗时与人数相关；批改中不可删除批次。',
-      okText: status === 'done' ? '重新批改' : '开始批改',
+          : status === 'failed'
+            ? '上次批改失败，将重置进度与旧评分并全量重跑全部学生，耗时与人数相关；批改中不可删除批次。'
+            : '将对全部学生逐个调用大模型评分，耗时与人数相关；批改中不可删除批次。',
+      okText: status === 'done' || status === 'failed' ? '重新批改' : '开始批改',
       cancelText: '取消',
       onOk: async () => {
         setStarting(true)
@@ -223,6 +229,7 @@ export default function ProgressPage() {
   const status = progress?.status
   const isRunning = status === 'running'
   const isDone = status === 'done'
+  const isFailed = status === 'failed'
   const pct =
     progress && progress.total > 0
       ? Math.round((progress.done / progress.total) * 100)
@@ -278,13 +285,15 @@ export default function ProgressPage() {
                     type="primary"
                     loading={starting}
                     onClick={handleStart}
-                    danger={isDone}
+                    danger={isDone || isFailed}
                   >
                     {status === 'interrupted'
                       ? '继续批改（重新发起）'
                       : isDone
                         ? '重新批改（全量重跑，覆盖现有结果）'
-                        : '开始批改'}
+                        : isFailed
+                          ? '重新批改（全量重跑）'
+                          : '开始批改'}
                   </Button>
                 ) : null}
                 <Button icon={<ReloadOutlined />} onClick={() => void refreshProgress()}>
@@ -292,6 +301,15 @@ export default function ProgressPage() {
                 </Button>
               </Space>
             </div>
+            {isFailed ? (
+              <Alert
+                type="error"
+                showIcon
+                message="批次批改失败"
+                description={progress?.error || '未记录失败原因，可直接重新批改'}
+                style={{ marginTop: 16 }}
+              />
+            ) : null}
             {startError ? (
               <Typography.Paragraph type="danger" style={{ marginTop: 12 }}>
                 {startError}

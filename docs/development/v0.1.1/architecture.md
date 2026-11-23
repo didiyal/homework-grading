@@ -216,6 +216,17 @@ ext == '.doc':
 3. 前端 `tsc --noEmit` + `vite build` 通过；
 4. 六个页面浏览器实测逐页走一遍（不靠单测覆盖交互）。
 
+### 5.4 接口层两条硬约束（P-021 实测事故驱动）
+
+> 批次 27「点开始批改即整批 failed」的复盘：进度页一进页面就 `GET /reconciliation`，而该 GET 会补/刷 `Student` 行并 commit；批改线程 `parse_and_persist` 同时在逐生 INSERT，且整轮解析只 commit 一次（长事务）。MySQL InnoDB 默认 REPEATABLE READ ⇒ 批改线程的事务快照看不见对账请求并发提交的新行 ⇒ 判定「不存在」→ INSERT → 撞 `uq_student_batch_sid` ⇒ 整批 failed。决策见 [../../decision-log.md](../../decision-log.md) D-2026-11-23-26。
+
+| 约束 | 内容 | 落地 |
+|---|---|---|
+| **GET 一律只读** | 任何 `GET` 端点不得产生 INSERT/UPDATE/DELETE。查询型接口的「顺手落库」是并发事故源：它与后台线程的长事务共享唯一键，而 RR 快照让写者互相看不见 | 对账拆两层：`compute_reconciliation`（纯读，GET 专用）+ `persist_reconciliation`（写，仅 `parse_and_persist` 末尾调用）；`GET /api/rosters/{id}` 同步改只读 |
+| **终态必须可自救** | 任何批次终态（done / interrupted / failed）都必须存在一条不改数据的自救路径（重跑 / 重解析 / 重传），且失败原因必须返回给用户——否则是「死态」而非终态 | `BatchStatus.STARTABLE` 含 `FAILED`；`GET /progress` 返回 `snapshot['error']`；前端 failed 态 Alert 展示原因 + 按钮转「重新批改（全量重跑）」 |
+
+并发写兜底（纵深防御）：`parse_and_persist` 的 `Student` INSERT 包 `begin_nested()` 保存点，撞同键 `IntegrityError` 时回滚保存点 → `SELECT ... FOR UPDATE`（MySQL 当前读，绕过 RR 快照）复用已有行；**只**捕获同键冲突，其余异常保持批次级失败语义。
+
 ---
 
 ## 6. 部署形态（v0.1.1 发布收口新增）

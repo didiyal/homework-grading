@@ -12,6 +12,7 @@ PlanServices 全真实现（含真 score_one 封顶兜底），只在 LLM 边界
 from __future__ import annotations
 
 import io
+import threading
 import time
 import zipfile
 
@@ -534,6 +535,40 @@ class TestGradingRunner:
             start_batch(batch.id, db, session_factory=sessionmaker())
         assert ei.value.code == "materials_missing"
 
+    def test_failed_batch_can_restart(self, unit_db, tmp_path):
+        """P-021：failed 批次与 interrupted 同语义可重发；start 置 running 并启动线程。"""
+        db, S = unit_db
+        zip_path = _write_zip(tmp_path, {f"{S_OK}-张三.docx": _docx_bytes(OK_TEXT)})
+        batch = _make_batch(db, zip_path)
+        batch.status = "failed"
+        db.commit()
+
+        release = threading.Event()
+
+        def blocking_parse(*args, **kwargs):
+            """卡住线程，保证断言 running 时不与本线程竞态；随后返回空记录快速收尾。"""
+            release.wait(timeout=10)
+            return []
+
+        result = start_batch(
+            batch.id, db, PlanServices(parse_zip=blocking_parse), session_factory=S
+        )
+        assert result["status"] == "running"
+
+        db.expire_all()
+        assert db.get(Batch, batch.id).status == "running"
+
+        release.set()
+        deadline = time.time() + 10
+        status = "running"
+        while time.time() < deadline:
+            db.expire_all()
+            status = db.get(Batch, batch.id).status
+            if status == "done":
+                break
+            time.sleep(0.05)
+        assert status == "done"  # stub parse 空记录 → 线程正常收尾
+
     def test_thread_batch_level_failure_marks_failed(self, unit_db, tmp_path):
         """线程整批失败兜底：parse_zip 注入故障 → 线程把批次标 failed + 快照记 error。"""
         db, S = unit_db
@@ -597,6 +632,38 @@ class TestGradingRunner:
         assert data["status"] == "pending"
         assert data["done"] == 0 and data["total"] == 2
         assert data["current_sid"] is None and data["failures"] == []
+
+    def test_read_progress_surfaces_failed_error(self, unit_db):
+        """P-021：failed 且快照记录 error → progress.error 原样透出。"""
+        db, _ = unit_db
+        batch = Batch(name="失败批次", status="failed")
+        db.add(batch)
+        db.flush()
+        db.add(Student(batch_id=batch.id, sid=S_OK, name="张三"))
+        db.add(BatchStat(batch_id=batch.id, snapshot={
+            "done": 0, "total": 1, "current_sid": None, "failures": [],
+            "error": "parse_zip: 提交压缩包不存在",
+        }))
+        db.commit()
+
+        data = read_progress(db, batch.id)
+        assert data["status"] == "failed"
+        assert data["error"] == "parse_zip: 提交压缩包不存在"
+
+    def test_read_progress_without_error_returns_none(self, unit_db):
+        """P-021：failed 但快照无 error → progress.error 为 None（前端走兜底文案）。"""
+        db, _ = unit_db
+        batch = Batch(name="失败无原因", status="failed")
+        db.add(batch)
+        db.flush()
+        db.add(BatchStat(batch_id=batch.id, snapshot={
+            "done": 0, "total": 0, "current_sid": None, "failures": [],
+        }))
+        db.commit()
+
+        data = read_progress(db, batch.id)
+        assert data["status"] == "failed"
+        assert data["error"] is None
 
     def test_read_progress_batch_not_found(self, unit_db):
         db, _ = unit_db

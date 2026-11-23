@@ -22,8 +22,9 @@ class BatchStatus:
     #: 合法状态全集（列表端点 ?status= 过滤的取值域）
     ALL = (PENDING, RUNNING, DONE, INTERRUPTED, FAILED)
     #: 可发起批改的状态（FR-13：interrupted 可重发；2026-11-19 用户拍板 done 加入
-    #: ——重批语义：解析修复/契约调整后全量重跑，run_batch_plan 入口先清旧 Grade）
-    STARTABLE = (PENDING, INTERRUPTED, DONE)
+    #: ——重批语义：解析修复/契约调整后全量重跑，run_batch_plan 入口先清旧 Grade）；
+    #: 失败批次与中断批次同语义：可重新发起，run_batch_plan 会重置进度与旧 Grade。
+    STARTABLE = (PENDING, INTERRUPTED, DONE, FAILED)
 
 
 class GradeStatus:

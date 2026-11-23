@@ -34,7 +34,9 @@ logger = logging.getLogger("grading.runner")
 # 可发起批改的状态（FR-13：interrupted 批次可重新发起；2026-11-19 done 加入——
 # 用户拍板重批语义：解析修复/契约调整后全量重跑。run_batch_plan 入口先清本批
 # 旧 Grade 再全量重批（幂等），重批安全；改分留痕 GradeRevision 随 Grade 级联清空，
-# 重批会覆盖人工分——前端按钮以 Modal.confirm 明确提示）
+# 重批会覆盖人工分——前端按钮以 Modal.confirm 明确提示）。
+# P-021 补充：failed 也加入（失败批次与中断批次同语义：可重新发起，
+# run_batch_plan 会重置进度与旧 Grade；只有 running 仍是 409 门闩）。
 STARTABLE = BatchStatus.STARTABLE
 
 # 进程内运行中的批次（batch_id → Thread）：防同进程双开；重启后自然清空
@@ -69,7 +71,9 @@ def start_batch(
     """发起批改（POST /api/batches/{id}/start 的实现，FR-11 门闩 + FR-09 契约门）。
 
     门闩次序：批次存在 → 契约 confirmed_by_teacher（未确认 403）→ 三材料齐备
-    → status 可发起（pending/interrupted；running 409）→ 置 running 后启线程。
+    → status 可发起（pending/interrupted/done/failed；running 409）→ 置 running 后启线程。
+
+    失败批次与中断批次同语义：可重新发起，run_batch_plan 会重置进度与旧 Grade。
 
     - services：计划依赖（测试注入 stub；None = 真实现）；
     - session_factory：线程会话工厂（测试注入与夹具同库的 sessionmaker；
@@ -134,8 +138,10 @@ def start_batch(
 def read_progress(db: Session, batch_id: int) -> dict:
     """进度读取（GET /{id}/progress 的数据组装，FR-11/12/13）。
 
-    返回 {status, done, total, current_sid, failures}；BatchStat.snapshot 缺行时按
-    total=students 数兜底（未开批也能给出轮询结构）。
+    返回 {status, done, total, current_sid, failures, error}；BatchStat.snapshot
+    缺行时按 total=students 数兜底（未开批也能给出轮询结构）。error 为批次级
+    失败原因（mark_batch_failed 写入 snapshot['error']），无记录时为 None；
+    start 重置快照时自然清空，无需额外处理。
 
     done 态兜底（2026-11-19，P-007）：批改完成后 stats_report 用统计快照**覆盖**
     BatchStat 同一行（1 批次 1 份最新快照设计），进度字段 done/total 随之归零——
@@ -166,6 +172,7 @@ def read_progress(db: Session, batch_id: int) -> dict:
         "total": int(progress.get("total") or 0),
         "current_sid": progress.get("current_sid"),
         "failures": list(progress.get("failures") or []),
+        "error": progress.get("error"),
     }
 
 
