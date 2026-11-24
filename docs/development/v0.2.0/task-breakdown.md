@@ -2,7 +2,7 @@
 
 > 每 Step 标注 FR/AC（见 [../../product/v0.2.0/delta-v0.2.0.md](../../product/v0.2.0/delta-v0.2.0.md)）。先写失败测试再实现（L1 纪律）适用于 Step 1~4 的核心函数。指派与验收纪律同 v0.1.1（pipeline 建卡 → agent 实施 → PM 独立验收）。
 
-## Step 1 扫码连接（FR-V020-01 / AC-V020-01）
+## Step 1 扫码连接（FR-V020-02 / AC-V020-02）
 
 - 先探后写：Playwright 独立 context 探登录页二维码链路（D-2026-11-24-29 的 D 方案验证）→ 结论决定 auth.py 走浏览器中转还是纯 HTTP
 - `app/integrations/yuketang/auth.py`（扫码中转 + 抓全量 cookie + Fernet 加密存库 + 断开清凭证）
@@ -11,15 +11,17 @@
 - 前端连接段（二维码展示 + 已连接态 + 重扫提示）
 - 顺手实测 cookie 有效期（记录到本文件补记）
 
-## Step 2 雨课堂 API 封装（FR-V020-02/03 的数据层）
+## Step 2 雨课堂 API 封装（FR-V020-03/04/05/06 的数据层）
 
 - `client.py`（httpx + cookie + 统一失效检测 + 串行间隔）+ `api.py` 六端点封装（响应转 pydantic）
 - 用探查实测样例做 **脱敏 fixtures**（tests/fixtures/yuketang/*.json），L1 全 mock 不打真接口
 - 失效检测用例：cookie 失效 → AppError("yuketang_session_expired")
 
-## Step 3 前端班级/考试/详情（FR-V020-02/03/04 / AC-V020-02/03）
+## Step 3 前端封面分流页 + 班级/考试/详情（FR-V020-01/03/04/05 / AC-V020-01/03/04）
 
-- YuketangPage 三段式（连接段 Step 1 已出）+ 批次列表来源 Tag（FR-V020-06）
+- **封面分流页**（新默认首页）：「雨课堂导入」/「手动上传」双卡片，手动上传直通既有上传页，批次列表导航常驻
+- YuketangPage 三段式（连接段 Step 1 已出）+ **样式对齐雨课堂教师端**（课程卡片/班级列表 familiar 形态）
+- 批次列表来源 Tag（FR-V020-07）
 - 考试详情严格只读（前端无写入口 + 后端端点全部 GET）
 
 ## Step 4 导入管线（FR-V020-05 / AC-V020-04，本版重心）
@@ -43,6 +45,6 @@
 
 ## 依赖与风险
 
-- Step 1 的 D 方案探查结论影响 auth 形态（界面行为不变，两形态都过 AC-V020-01）
+- Step 1 的 D 方案探查结论影响 auth 形态（界面行为不变，两形态都过 AC-V020-02）
 - 雨课堂接口改版风险：fixtures + pydantic 校验先崩在测试层；六端点均已实测（探查报告）
 - 风控未知数：73 连发下载是否触发限流未知——Step 4 串行小间隔先行，真数据 E2E 实测

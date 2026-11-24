@@ -37,18 +37,25 @@ batches.yuketang_exam_id（新列 Int 可空；唯一性约束 (classroom_id, ex
 - alembic 迁移照例**先临时库 upgrade→downgrade→upgrade 演练**再落生产库（P-026 惯例）。
 - cookie 明文不出库：日志脱敏（client.py 统一 filter）、API 响应零回传、异常栈不带 header。
 
-## 3. 前端三页 + 批次列表改造
+## 3. 前端改造：封面分流页 + 雨课堂链路三段（样式对齐雨课堂）
 
 ```text
-新增 pages/YuketangPage（连接状态 + 班级树 + 考试列表 + 考试详情 三段式单页或分页——拆卡时定）
-  连接段：「连接雨课堂」按钮 → 轮询二维码/连接状态（后端 SSE 或轮询 /api/yuketang/session）
-  班级段：courses_list 树 → 选班级
-  考试段：teach_log 过滤 type=5 → 列表 → 详情（考题内容 + 提交统计，只读）→「批改」按钮
+新增 pages/Home（封面分流页，新默认首页）：
+  两张入口卡片「雨课堂导入」/「手动上传」；手动上传 → 既有 UploadPage（行为不变）；
+  历史批次列表（BatchListPage）导航常驻可达
+
+新增 pages/YuketangPage（雨课堂链路单页三段或分页——拆卡时定）：
+  连接段：「连接雨课堂」→ 展示中转二维码（后端轮询 /api/yuketang/session）→ 已连接态
+  班级段：courses_list 树 → 选班级    ┐
+  考试段：teach_log 过滤 type=5 →      ├─ 视觉样式模仿雨课堂教师端
+          列表 → 详情（只读）→「批改」 ┘  （课程卡片+班级列表 familiar 形态，
+                                        色彩/卡片语言向雨课堂靠，不像素级复刻）
 导入：POST /api/yuketang/import {classroom_id, exam_id} → 后台管线 → 进度页（复用 ProgressPage 模式）→ 完成跳契约页
 批次列表：来源 Tag（雨课堂/手动）
 ```
 
 - API 层走既有 `src/api/` 端点层模式（端点函数化，页面禁拼 URL）。
+- 路由调整：`/` 从批次列表改指封面分流页（原批次列表挪 `/batches` 或保留原路由+封面为 `/home`——拆卡时定，老书签不 404）。
 
 ## 4. 导入管线与既有批次管线的衔接（关键决策）
 
