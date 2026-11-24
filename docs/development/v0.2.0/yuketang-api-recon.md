@@ -52,6 +52,18 @@ data.user_exercise_list[]: { "user_id": 33027104, "name": "陈亚平", "number":
 
 实测 73 人（score=-1 = 未批改）。`number` = 学号、`submit_time` 与本项目 zip 命名约定的「学号-姓名@时间」可直接对齐。缺交 = 全班成员名单减此列表（名单来源待探：成绩单/成员管理页接口）。
 
+### ④' 全班名单（缺交基准，补探 2026-11-24 用户授权「探一探」）
+`GET /api/open/classroom/member/page-students?classroom_id={}&role=5&page_size=100&page=1&order_field=&search=`
+
+```json
+data: { "count": 80, "student_count": 80, "num_pages": 1,
+  "results": [ { "user_id": 50379421, "name": "李奇麟", "school_number": "202410120507",
+                 "tradition_class_name": "24计科5班", "department_name": "计算机与信息学院", … } ] }
+```
+
+- 全班 80 人一页拉完（page_size=100）；**学号/姓名/行政班齐备**
+- **缺交 = 全班（page-students）− 已提交（subj_user_list），无需花名册 xlsx**——雨课堂导入路径下 roster 材料由系统自动生成
+
 ### ⑤ 单生批改详情 + 附件下载
 `GET /v/exam/correction?classroom_id={}&exam_id={}&user_id={}&problem_id={}`
 
@@ -71,22 +83,28 @@ data.subj_result: { "content": …, "attachments": { "filelist": [ {
 
 - **API 逐生取附件，天然按生拆分**：每生每题一个 filelist 条目，不需要适配「一个大压缩包」形态；命名已带学号-姓名。
 - summary 页另有**「批量下载」「导出数据」按钮** → 走 `/edu_admin/download_center/list/` 异步导出任务中心。**本次未触发**（点击会在服务端建导出任务 = 写操作，违反只读纪律）；若实现阶段想要整包，再评估该任务链路。
+- **下载策略定案（2026-11-24 用户确认）**：采用**脚本思路的自循环批量**——即 homework-statistics 的做法（其内部就是循 subj_user_list 逐生调 correction 下载）；「批量」是老师感知（点一下自动拉全班），「逐生」是程序实现，73 份预计一两分钟。不用雨课堂服务端打包任务（未验证、形态不可控、有写副作用）；若日后遇到限流再评估兜底。
 - 与系统三材料的映射：
   | 系统材料 | 雨课堂来源 |
   |---|---|
   | 作业要求 assignment | `subj_problem_list` 的考题 HTML（`Body`）|
-  | 花名册 roster | 雨课堂名单接口（待探：成绩单/成员管理页）或沿用 xlsx 上传 |
-  | 学生提交 submissions | 逐生 `correction` → `filelist` → fileUrl 下载后拼 zip（命名可完全对齐现有约定）|
+  | 花名册 roster | **`page-students` 全班名单自动生成**（缺交 = 全班 − 已提交）|
+  | 学生提交 submissions | 逐生 `correction` → `filelist` → fileUrl 自循环下载后拼 zip（命名可完全对齐现有约定）|
+
+## 2'. 页面动线定案（2026-11-24 用户修订）
+
+选定考试后**不直接进导入**：先展示**考试详情页**（考试内容预览 + 基本提交情况，对齐雨课堂 papersummary 页所见：考试时间/完成与未完成人数/分数分布/题目统计），老师**点「批改」才进入导入与批改环境**（自动拉三材料 → 衔接现有契约配置页）。班级选择页 → 考试列表 → 考试详情 → 【批改】→ 导入 → 契约 → 现有流程全复用。
 
 ## 3. 待实现阶段确认（本次未覆盖）
 
 1. **Cookie 明细**：哪些 cookie、有效期、域隔离——实现时从登录态抓包（参考项目 Selenium 方案仍然可行；ego-browser 抓取也可评估）
 2. **fileUrl 鉴权依赖**：跨域存储是否需要主站 Cookie 或为预签名 URL（本次只验证了浏览器内可下）
-3. **名单接口**：成绩单/成员管理页的全班名单（含缺交学生）接口未探
+3. ~~**名单接口**~~：✅ 已补探（page-students，见 §4'）；仅剩「考试维度已批/未批状态合并展示」实现时细化
 4. **课堂习题 vs 单卷实验**：多题试卷的批改循环（每 problem_id 一轮 subj_user_list/correction）
-5. **下载中心异步导出**：如需「整包」形态再探 `/edu_admin/download_center/` 任务创建（有写副作用，需单独授权）
+5. **下载中心异步导出**：已定案不用（见 §2 下载策略）；仅留档
 
 ## 4. 探查轨迹（可回查）
 
-- 页面路由：`/v2/web/index` → `teacherLog/{classroom_id}` → `papersummary/{courseware_id}/{classroom_id}` → `/subject?type=7&classroom=&exam_id=`（批改页，新标签）
-- 任务空间：ego-browser space #1「雨课堂接口探查-只读」（已 finish）
+- 页面路由：`/v2/web/index` → `teacherLog/{classroom_id}` → `papersummary/{courseware_id}/{classroom_id}` → `/subject?type=7&classroom=&exam_id=`（批改页，新标签）；成员管理 = `teacherLog/...?tab=manage`
+- 名单补探（space #4，2026-11-24）：成员管理页捕获 `page-students` 并全量验证 80 人
+- 任务空间：ego-browser space #1「雨课堂接口探查-只读」、#4「雨课堂名单接口探查-只读」（均已 finish）
