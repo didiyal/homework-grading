@@ -82,6 +82,7 @@ def put_contract(batch_id: int, form: ContractFormIn, db: Session = Depends(get_
             "extra_requirements": form.extra_requirements,
         },
         form.extra_requirements,
+        batch_id=batch_id,  # P-029③：llm_calls 留痕归属批次
     )
 
     # 写/更新契约行（1 批次 1 契约，unique batch_id）

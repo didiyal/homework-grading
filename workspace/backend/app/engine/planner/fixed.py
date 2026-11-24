@@ -120,6 +120,10 @@ def _record_to_dict(rec) -> dict:
     text_len 取**记录全文原始长度**（rec.text_len，含 URL/HTML 噪声），不是 text_head 截断后
     的长度——v0.1.1 判定细分（有报告·无仓库地址）以原始篇幅为阈值口径（architecture §1），
     截断会给 >6000 字的报告错判档位（且与 length_tier 的既定口径不一致）。
+
+    P-029：新增 text_full 键 = 解析全文（rec.text），供评分摘要 _summarize_run_signals
+    优先取用（评分模型看全貌）；text 保持 text_head 口径不动——判定层
+    （doc_status/length_tier，D-2026-11-20-20 的既定口径）继续用 text。
     """
     text = rec.text_head or rec.text
     return {
@@ -129,6 +133,7 @@ def _record_to_dict(rec) -> dict:
         "ext": rec.ext,
         "parse_note": rec.parse_note,
         "text": text,
+        "text_full": rec.text or "",
         "text_len": int(rec.text_len or len(text)),
         "urls": list(rec.urls or []),
         "url": rec.url,
@@ -422,12 +427,12 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
             _step(services, "repo_check", sid=sid)
             services.repo_check(list(rec_dict.get("urls") or []), mode)
 
-            # 步骤 4（条件）：有图才调 vision 读图
+            # 步骤 4（条件）：有图才调 vision 读图（batch_id 串给 llm_calls 留痕，P-029③）
             image_desc = ""
             image_paths = _image_paths(rec, work_dir)
             if image_paths:
                 _step(services, "image_understand", sid=sid, n_images=len(image_paths))
-                image_desc = services.understand_images(image_paths, context_text)
+                image_desc = services.understand_images(image_paths, context_text, batch_id=batch_id)
 
             # 步骤 4b（条件，v0.1.1 FR-V011-01）：图片里的仓库地址回灌 + 重判一次
             # 严格条件（缺一不可），否则既有轨迹断言破（test_planner 按步名精确等值）：
@@ -455,7 +460,9 @@ def run_batch_plan(batch_id: int, db: Session, services: PlanServices | None = N
             # 步骤 5：评分（正常态传 'normal'，异常态传判定原文；封顶由 capped 显式决定）
             _step(services, "score_one", sid=sid)
             status_arg = "normal" if normal else status_raw
-            result = services.score_one(contract_dict, rec_dict, status_arg, image_desc, capped)
+            result = services.score_one(
+                contract_dict, rec_dict, status_arg, image_desc, capped, batch_id=batch_id
+            )
 
             # 步骤 6：写 Grade（机器分/最终分/依据/评语/封顶/判定/异常标注）
             _write_grade_done(db, student, rec_dict, status_raw, normal, result)

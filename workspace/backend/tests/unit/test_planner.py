@@ -218,7 +218,7 @@ class TestTrajectory:
 
         seen_paths: list[list[str]] = []
         # image_understand 打桩（避免读图/真调）；断言收到解压产物里的 png 路径
-        def stub_understand(image_paths, context_text):
+        def stub_understand(image_paths, context_text, batch_id=None):
             seen_paths.append(list(image_paths))
             return "stub：图为调速回路 HMI 界面截图"
 
@@ -285,7 +285,7 @@ class TestImageUrlReflowRejudge:
         })
         batch = self._code_batch(db, zip_path)
 
-        def stub_understand(image_paths, context_text):
+        def stub_understand(image_paths, context_text, batch_id=None):
             return "图为运行截图，浏览器地址栏显示 https://gitee.com/malinfeng/se-lab 仓库主页"
 
         trace: list[dict] = []
@@ -321,7 +321,7 @@ class TestImageUrlReflowRejudge:
         run_batch_plan(
             batch.id, db,
             PlanServices(trace=trace,
-                         understand_images=lambda p, c: "图里有些截图，看不到地址"),
+                         understand_images=lambda p, c, batch_id=None: "图里有些截图，看不到地址"),
         )
         assert len([t for t in trace if t["step"] == "doc_status"]) == 1
         g = db.query(Grade).join(Student, Grade.student_id == Student.id).one()
@@ -341,7 +341,7 @@ class TestImageUrlReflowRejudge:
         run_batch_plan(
             batch.id, db,
             PlanServices(trace=trace,
-                         understand_images=lambda p, c: "图为一张运行结果截图，无地址信息"),
+                         understand_images=lambda p, c, batch_id=None: "图为一张运行结果截图，无地址信息"),
         )
         assert len([t for t in trace if t["step"] == "doc_status"]) == 1
         g = db.query(Grade).join(Student, Grade.student_id == Student.id).one()

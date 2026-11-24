@@ -138,11 +138,12 @@ def _form_view(form: dict) -> dict:
     }
 
 
-def merge_contract(form: dict, extra_requirements: str) -> MergedContract:
+def merge_contract(form: dict, extra_requirements: str, batch_id: int | None = None) -> MergedContract:
     """表单 + 其他要求 → MergedContract（LLM 结构化输出）。
 
     - form：契约表单 dict（assignment_type/severity/base_score/topic_keywords/extra_requirements）；
-    - extra_requirements：其他要求文本（与 form["extra_requirements"] 拼接，均无则「无」）。
+    - extra_requirements：其他要求文本（与 form["extra_requirements"] 拼接，均无则「无」）；
+    - batch_id：llm_calls 留痕归属批次（P-029③，默认 None ⇒ 既有调用行为不变）。
     """
     f = _form_view(form)
     extra = "；".join(x for x in [f["extra_requirements"], (extra_requirements or "").strip()] if x)
@@ -153,7 +154,9 @@ def merge_contract(form: dict, extra_requirements: str) -> MergedContract:
         keywords="、".join(f["keywords"]) if f["keywords"] else "（无，由 LLM 按作业性质自拟切题标准）",
         extra_requirements=extra or "（无其他要求）",
     )
-    merged: MergedContract = call_llm("contract_merge", prompt, MergedContract, max_tokens=800)
+    merged: MergedContract = call_llm(
+        "contract_merge", prompt, MergedContract, max_tokens=800, batch_id=batch_id
+    )
     # 兜底：merged_policy 为空则视为无效输出
     if not (merged.merged_policy or "").strip():
         raise ValueError("contract_merge 返回空 merged_policy")

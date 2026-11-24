@@ -73,9 +73,13 @@ _CAPPED_HINT_CAPPED = "本次判定触发封顶：只需按契约给基础分口
 _CAPPED_HINT_UNCAPPED = "本次判定不封顶：请按报告实际质量正常给分（判定提示仅用于复核参考）"
 
 
-def _summarize_run_signals(record: dict[str, Any], limit: int = 1200) -> str:
-    """把解析记录压成 prompt 用的文本摘要（run_signals：正文/链接/备注）。"""
-    text = str(record.get("text") or "")
+def _summarize_run_signals(record: dict[str, Any], limit: int = 8000) -> str:
+    """把解析记录压成 prompt 用的文本摘要（run_signals：正文/链接/备注）。
+
+    正文取 text_full（全文，P-029：评分模型要看全貌，1200 摘要是批次 27 漏判根因），
+    无 text_full 的旧调用方/旧记录回退 text（text_head 截断版），行为兼容。
+    """
+    text = str(record.get("text_full") or record.get("text") or "")
     urls = record.get("urls") or [u for u in (record.get("url"), record.get("repo"), record.get("homepage")) if u]
     parts = [
         text[:limit] if text else "（无正文）",
@@ -105,15 +109,18 @@ def score_one(
     status: str,
     image_desc: str = "",
     capped: bool | None = None,
+    batch_id: int | None = None,
 ) -> ScoreResult:
     """单生评分：LLM 结构化输出 → 代码侧封顶兜底。
 
     - contract_dict：ScoringContract 行的 dict（含 merged_policy/base_score/severity）；
-    - record：parse_zip 输出的提交记录 dict（text/ext/urls/parse_note 等）；
+    - record：parse_zip 输出的提交记录 dict（text/text_full/ext/urls/parse_note 等）；
     - status：doc_status 判定原文字符串（**仅供 prompt 展示**，不再决定封顶）；
     - image_desc：image_understand 的描述文本（可空）；
     - capped：是否封顶基础分。planner 用 doc_status.is_capped() 显式传入；
-      默认 None ⇒ 回退旧口径 (status != "normal")，保证漏改调用方行为不变。
+      默认 None ⇒ 回退旧口径 (status != "normal")，保证漏改调用方行为不变；
+    - batch_id：llm_calls 留痕归属批次（P-029：此前 447 条留痕 batch_id 全 NULL），
+      默认 None ⇒ 不传的既有调用行为不变。
 
     兜底（FR-17，代码强制）：capped=True ⇒ score=base_score 且 base_only=True，
     与 LLM 输出无关；capped=False ⇒ 采用 LLM 输出；score 超界 clamp 0-100。
@@ -138,7 +145,7 @@ def score_one(
     )
 
     # LLM 输出（允许其 JSON 越界，clamp 在代码侧做）；max_tokens=1024 压住思考链（D-19）
-    raw: ScoreResult = call_llm("score", prompt, ScoreResult, max_tokens=1024)
+    raw: ScoreResult = call_llm("score", prompt, ScoreResult, max_tokens=1024, batch_id=batch_id)
 
     score = int(raw.score)
     if score < 0:

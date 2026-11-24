@@ -264,7 +264,7 @@ def test_parse_and_persist_savepoint_reuses_concurrent_insert(tmp_path):
         injected.update(done=True, id=concurrent.id)
         other.close()
 
-    def stub_score(contract, record, status, image_desc, capped):
+    def stub_score(contract, record, status, image_desc, capped, batch_id=None):
         return ScoreResult(score=85, score_basis="stub", comment="stub", base_only=False)
 
     # 真实走到 Student INSERT 的 flush（before_flush 抢先插入 → IntegrityError → savepoint 回滚 → 复用）

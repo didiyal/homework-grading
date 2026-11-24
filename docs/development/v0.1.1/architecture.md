@@ -132,6 +132,16 @@ _extract_docx_media(path, out_dir) -> list[str]
 
 > 取舍说明：为什么不在 `build_record` 里就读图？——`build_record` 是纯解析层（无 LLM 依赖，L1 确定性测试对象）；读图是 LLM 层职责。把「读图 → 回灌 URL → 重判」放在 planner 编排层，保持工具边界清晰（architecture v0.1.0 §3.2 的「工具签名即协议」不被打破）。
 
+### 3.4 评分信息完整性与回灌强化（P-029，D-2026-11-23-27「正确性优先于成本」）
+
+批次 28 实测暴露上节机制的脆弱点：马林峰 10 张截图的仓库地址**回灌失败**（判「有报告·无仓库地址」88 分，批次 27 同文件成功纯属运气）。归因两层：①vision 转述 `max_tokens=600`，10 图预算不够，排后的图描述截断、完整 URL 没写进转述文本 → 条件③正则扑空；②评分模型只看正文前 1200 字摘要，信息量不足。用户拍板「批改正确性 > 成本」，三项变更：
+
+1. **评分正文摘要取全文**：`planner._record_to_dict` 新增 `text_full`（= `rec.text` 解析全文），`scoring._summarize_run_signals` 优先取 `text_full`（上限 8000 字防病态长文，≥用户要求的 5000+）；无 `text_full` 的旧调用回退 `text` 行为不变。**判定分档口径不动**（仍按 D-2026-11-20-20 的原始 `text_len`）。
+2. **图理解结构化输出**：`ImageUnderstanding(description + urls)`（prompt 强制「图中全部 URL 逐字原样回填，含截图里显示的仓库地址」），`max_tokens` 600 → 1500；**返回值保持 str**（description + 「图中链接: <url>」清单行拼接），§3.3 的回灌三重条件与 `URL_RE` 正则零改动，命中可靠性由结构化字段保证而非转述措辞。
+3. **`llm_calls.batch_id` 落库**：`call_llm` 的 `batch_id` 形参此前**无任何调用方传值**（447 条全 NULL，留痕无法归组）；P-029 把 `score_one / understand_images / merge_contract` 全部串上批次 id（`keyword_extract` 全仓无生产调用方，不串）。新形参默认 None，既有调用行为不变。
+
+实测验收（批次 28 全量重跑）：马林峰 **88 → 96**，判定转「报告+仓库(未核验)」退出复核清单；其余 5 行判定不回退（覃祯獒/黄彦哲/田小「有报告·无仓库地址」、李旺旺/王星月「仅主页」封顶 60）；`llm_calls` 出现 batch_id=28 共 26 行（20 score + 6 image_understand）。测试 262 passed（+10）。
+
 ---
 
 ## 4. `.doc` 老格式解析（FR-V011-03）
