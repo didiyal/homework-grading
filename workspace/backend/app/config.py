@@ -36,6 +36,11 @@ class Settings(BaseSettings):
     # 预算，会把结构化输出 JSON 截断 ⇒ 需在请求体 extra_body 里显式关闭；GLM/Ark 均认此参数）
     llm_disable_thinking: bool = False
 
+    # —— 雨课堂会话凭证加密（v0.2.0，Fernet key）——
+    # cookie 明文不出库：扫码抓到的全量 cookie 以 Fernet 加密落库，key 只从环境读取。
+    # 空 = 每次启动自动生成临时密钥（重启后旧密文解不开 → 需重新扫码连接）。
+    ykt_cookie_key: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

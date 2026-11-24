@@ -1,0 +1,17 @@
+{
+  "errcode": 0,
+  "data": {
+    "problem_list": [
+      {
+        "index": 1,
+        "ai_corrected_count": 0,
+        "ai_can_correct_count": 73,
+        "content": {
+          "ProblemID": 930001,
+          "Type": "ShortAnswer",
+          "Body": "<div>请提交实验报告（样例脱敏正文）</div>"
+        }
+      }
+    ]
+  }
+}

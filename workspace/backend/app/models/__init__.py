@@ -1,4 +1,4 @@
-"""ORM 模型包：统一导出 Base 与十张表，供 Alembic autogenerate 与业务层使用。"""
+"""ORM 模型包：统一导出 Base 与全部表，供 Alembic autogenerate 与业务层使用。"""
 from app.models.models import (
     Base,
     Batch,
@@ -11,6 +11,7 @@ from app.models.models import (
     ScoringContract,
     Student,
     Submission,
+    YuketangSession,
 )
 
 __all__ = [
@@ -25,4 +26,5 @@ __all__ = [
     "RosterStudent",
     "BatchStat",
     "LlmCall",
+    "YuketangSession",
 ]

@@ -1,0 +1,22 @@
+{
+  "errcode": 0,
+  "data": {
+    "list": [
+      {
+        "id": 900001,
+        "name": "测试课程A",
+        "classrooms": [
+          {"id": 910001, "name": "2026秋-(01)000T0001", "term": 202601, "students_count": 40, "course_id": 900001},
+          {"id": 910002, "name": "2026秋-(02)000T0002", "term": 202601, "students_count": 45, "course_id": 900001}
+        ]
+      },
+      {
+        "id": 900002,
+        "name": "测试课程B",
+        "classrooms": [
+          {"id": 910003, "name": "2026秋-(03)000T0003", "term": 202601, "students_count": 50, "course_id": 900002}
+        ]
+      }
+    ]
+  }
+}

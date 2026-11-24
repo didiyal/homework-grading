@@ -1,0 +1,19 @@
+{
+  "errcode": 0,
+  "data": {
+    "subj_result": {
+      "content": "",
+      "attachments": {
+        "filelist": [
+          {
+            "fileType": "docx",
+            "fileName": "202400000001-测试学生甲-软件工程实验一.docx",
+            "fileSize": "0.36MB",
+            "fileUrl": "https://example.invalid/exam_attachments/2701/2026-10-09/fake/sample.docx",
+            "fileID": 960001
+          }
+        ]
+      }
+    }
+  }
+}

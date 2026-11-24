@@ -1,0 +1,23 @@
+{
+  "errcode": 0,
+  "data": {
+    "activities": [
+      {
+        "type": 5, "id": 920001, "courseware_id": 920001,
+        "title": "软件工程实验一(样例)", "create_time": "2026-09-24 10:00:00",
+        "finished": 73, "unfinished": 7, "total_score": 100,
+        "problem_count": 1, "is_single_paper": 1, "deadline": "2026-10-01 23:59:59"
+      },
+      {
+        "type": 14, "id": 920002, "courseware_id": 920002,
+        "title": "课件-第一章(样例)"
+      },
+      {
+        "type": 5, "id": 920003, "courseware_id": 920003,
+        "title": "课堂习题一(样例)", "create_time": "2026-10-20 08:00:00",
+        "finished": 10, "unfinished": 70, "total_score": 10,
+        "problem_count": 10, "is_single_paper": 0, "deadline": ""
+      }
+    ]
+  }
+}

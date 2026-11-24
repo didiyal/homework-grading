@@ -1,0 +1,7 @@
+{
+  "errcode": 0,
+  "data": {
+    "users": [],
+    "score_distribution": {"90-100": 10, "60-89": 55, "0-59": 8}
+  }
+}

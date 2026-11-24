@@ -1,0 +1,17 @@
+{
+  "errcode": 0,
+  "data": {
+    "user_exercise_list": [
+      {
+        "user_id": 940001, "name": "测试学生甲", "number": "202400000001",
+        "submit_time": "2026-10-09 23:57:48", "score": -1, "rid": 950001,
+        "status": 0, "anomaly_status": 0, "count_words": 0, "count_picture": 1
+      },
+      {
+        "user_id": 940002, "name": "测试学生乙", "number": "202400000002",
+        "submit_time": "2026-10-10 00:12:00", "score": 92, "rid": 950002,
+        "status": 0, "anomaly_status": 0, "count_words": 120, "count_picture": 0
+      }
+    ]
+  }
+}

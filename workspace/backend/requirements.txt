@@ -29,8 +29,14 @@ logfire-api==5.6.0
 pydantic-graph==1.0.18
 griffe==2.3.0
 
+# —— 雨课堂集成层（v0.2.0 Step 1+2，architecture §1）——
+# httpx：YuketangClient 同域 Cookie GET（从测试段挪入运行时——client.py 运行时依赖）
+httpx==0.27.2
+# playwright：扫码中转的后台无头 Chromium（auth.py，D-2026-11-24-29）。
+# 部署需配套 `.venv/Scripts/python.exe -m playwright install chromium`（Docker 镜像 +300MB，v0.2.0 上云处理）
+playwright==1.65.2
+
 # —— 测试依赖（非运行时）——
 pytest==8.3.4
-httpx==0.27.2
-# respx：L2 组件级·LLM 测试的录制回放（mock GLM OpenAI 兼容端点），不真调外网（testing-strategy §1）
+# respx：L2 组件级·LLM 测试的录制回放（mock GLM OpenAI 兼容端点）+ 雨课堂 client 失效检测用例，不真调外网（testing-strategy §1）
 respx==0.23.1

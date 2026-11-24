@@ -1,0 +1,14 @@
+{
+  "errcode": 0,
+  "data": {
+    "count": 3,
+    "student_count": 3,
+    "num_pages": 2,
+    "results": [
+      {
+        "user_id": 940003, "name": "测试学生丙", "school_number": "202400000003",
+        "tradition_class_name": "24计科1班", "department_name": "计算机与信息学院"
+      }
+    ]
+  }
+}

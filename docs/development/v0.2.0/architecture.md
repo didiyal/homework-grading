@@ -74,3 +74,37 @@ batches.yuketang_exam_id（新列 Int 可空；唯一性约束 (classroom_id, ex
 - 多题试卷（课堂习题 10 题）导入 = 多 problem_id 循环，一期支持；**开放型作业**不支持（作业 tab 为空，接口形态不同）。
 - 雨课堂 cookie 有效期未实测——实现期扫码后记录，超期提示重扫。
 - 成绩回填雨课堂不做（写接口风控）。
+
+## 7. 补记：D 方案验证探查（D-29 落实，2026-11-24）
+
+> 探查方式：Playwright **独立匿名 context**（全新无痕，不读任何用户 profile/存储）打开官方登录页，
+> `page.evaluate(performance.getEntriesByType('resource'))` + request/response/websocket 事件监听，
+> 四轮观察（25s/40s/40s/40s）。**只读纪律**：不扫码、不登录、不构造任何登录 POST 请求体；
+> 输出仅记录键形与 URL 形状，不记录响应值（探查脚本在系统临时目录，已清理）。
+
+### 登录链路实测（无头匿名环境）
+
+| 环节 | 接口 | 签名参数 |
+|---|---|---|
+| 二维码生成 | `GET /api/v3/user/login/app-web-pre-info`（零 query 参数）→ `{code, msg, data:{qrContent(str·134), qrImage(str), token(str·187)}}` | **无**（query 全空，无 sign/ts/nonce 类键） |
+| 扫码状态轮询 | `POST /api/v3/user/login/app-web-login`（零 query 参数；body 未采样——只读纪律不构造登录请求） | **无**（URL 无签名键；body 内容未知） |
+| 登录页自刷新 | pre-info 每 ~30s 重复调用一次（二维码自动换码） | 无 |
+| 轮询形态 | 响应在 40s 观察窗内不返回 ⇒ **长轮询**；未捕获 WebSocket | — |
+
+- 二维码元素：`div#qrcode-box` 内 `img.logma`（`data:image/png;base64` 直出）——auth.py 现有候选
+  选择器 `[id*='qr'] img` 可命中，无需改。
+- **无头探查环境观察到风控迹象**：登录页出现腾讯拖拽验证码 iframe（`turing.captcha.gtimg.com`/
+  `tcaptcha_iframe_dy`，可见态）与 hcaptcha 资源。
+
+### 结论（D-29 判定项：有无签名参数 → 形态选择）
+
+1. **登录链路无签名参数**——纯 HTTP 通道理论可行（GET pre-info 拿二维码+token → POST app-web-login
+   轮询）。
+2. **仍维持 C 形态（浏览器中转）**，理由有二：① POST body 与登录成功响应结构未采样（只读纪律），
+   纯 HTTP 需再逆向一轮且随后端改版变脆；② 无头环境实测出现拖拽验证码风控——纯 HTTP 形态
+   无人值守时会被验证码墙挡死，而浏览器中转由官方页自理验证码与轮询（login.js 自带 30s 换码），
+   零逆向、改版不易碎（与 D-2026-11-24-29 的取舍一致）。
+3. 界面行为不变（老师在本系统界面看二维码 → 扫码），两形态均可过 AC-V020-02；纯 HTTP 留档为
+   D 备选，日后需要轻量化部署时再验证 POST body 契约与验证码绕行。
+4. auth.py 实现不变（浏览器中转）；登录成功判定双保险（URL 离开登录页 ∨ 登录态 Cookie 特征名）
+   维持。

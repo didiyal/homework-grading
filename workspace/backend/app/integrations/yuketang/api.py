@@ -1,0 +1,237 @@
+"""雨课堂六端点封装（v0.2.0 Step 2）：响应 → pydantic 模型 + 分页全量拉取。
+
+接口事实全部以探查报告 docs/development/v0.2.0/yuketang-api-recon.md 的
+实测结构为准；fixtures 脱敏样例即按该结构构造（tests/fixtures/yuketang/）。
+
+六端点与探查报告章节对应：
+- courses_list      §① GET /v2/api/web/courses/list?identity=1（含 classrooms 树）
+- teach_log         §② GET /v2/api/web/logs/teach/{classroom_id}?actype=-1（调方过滤 type=5）
+- subj_problem_list §③ GET /v/exam/stats/subj_problem_list
+- subj_user_list    §④ GET /v/exam/stats/subj_user_list（page/page_size 循环全量）
+- correction        §⑤ GET /v/exam/correction（单生详情 + 附件 filelist）
+- page_students     §④' GET /api/open/classroom/member/page-students（全班名单，缺交基准）
+
+另有两个详情聚合辅助（探查报告未实测、结构宽松透传，真数据 E2E 时对照）：
+- stats_basic / stats_user：papersummary 页的统计摘要数据源。
+"""
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict
+
+from app.integrations.yuketang.client import YuketangClient
+
+# 分页循环的保险上限（防雨课堂改版后 num_pages 异常导致的无限循环）
+_MAX_PAGES = 200
+
+# 全量名单的单页大小（探查实测：80 人一页拉完）
+PAGE_SIZE_USERS = 100
+
+
+# ======================================================================
+# pydantic 模型（extra=ignore：雨课堂加字段不炸，取实测用到的字段）
+# ======================================================================
+
+class _IgnoreExtra(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class ClassroomBrief(_IgnoreExtra):
+    id: int
+    name: str
+    term: int | None = None
+    students_count: int | None = None
+    course_id: int | None = None
+
+
+class Course(_IgnoreExtra):
+    id: int
+    name: str
+    classrooms: list[ClassroomBrief] = []
+
+
+class Activity(_IgnoreExtra):
+    """teach_log 活动：type=5 试卷（考试/习题），type=14 课件（调方过滤）。"""
+
+    type: int
+    id: int
+    courseware_id: int | None = None
+    title: str | None = None
+    create_time: str | None = None
+    finished: int | None = None
+    unfinished: int | None = None
+    total_score: float | None = None
+    problem_count: int | None = None
+    is_single_paper: bool | int | None = None
+    deadline: str | None = None
+    limit: int | None = None
+
+
+class ProblemContent(_IgnoreExtra):
+    ProblemID: int
+    Type: str | None = None
+    Body: str | None = None  # 考题 HTML，可直接作为「作业要求」材料
+
+
+class SubjectProblem(_IgnoreExtra):
+    index: int
+    ai_corrected_count: int | None = None
+    ai_can_correct_count: int | None = None
+    content: ProblemContent
+
+
+class SubjectUser(_IgnoreExtra):
+    """提交名单行：number=学号；score=-1 未批改。"""
+
+    user_id: int
+    name: str
+    number: str | None = None
+    submit_time: str | None = None
+    score: float | None = None
+    rid: int | None = None
+    status: int | None = None
+    anomaly_status: int | None = None
+    count_words: int | None = None
+    count_picture: int | None = None
+
+
+class AttachmentFile(_IgnoreExtra):
+    fileType: str | None = None
+    fileName: str | None = None
+    fileSize: str | None = None
+    fileUrl: str | None = None
+    fileID: int | None = None
+
+
+class CorrectionDetail(_IgnoreExtra):
+    """单生批改详情：attachments.filelist 拍平成附件列表。"""
+
+    content: str | None = None
+    attachments: list[AttachmentFile] = []
+
+
+class StudentMember(_IgnoreExtra):
+    """全班名单行（page-students）：school_number=学号，行政班齐备。"""
+
+    user_id: int
+    name: str
+    school_number: str | None = None
+    tradition_class_name: str | None = None
+    department_name: str | None = None
+
+
+# ======================================================================
+# 六端点封装
+# ======================================================================
+
+def courses_list(client: YuketangClient) -> list[Course]:
+    """课程班级树（identity=1 教师）。"""
+    data = client.get_data("/v2/api/web/courses/list", identity=1)
+    rows = data.get("list", []) if isinstance(data, dict) else []
+    return [Course.model_validate(r) for r in rows]
+
+
+def teach_log(client: YuketangClient, classroom_id: int, actype: int = -1) -> list[Activity]:
+    """动态日志（actype=-1 全量；actype=100 实测返回空 → 调方按 type 过滤 type=5）。"""
+    data = client.get_data(
+        f"/v2/api/web/logs/teach/{classroom_id}",
+        actype=actype, prev_id=-1, offset=1, sort=-1,
+    )
+    rows = data.get("activities", []) if isinstance(data, dict) else []
+    return [Activity.model_validate(r) for r in rows]
+
+
+def subj_problem_list(client: YuketangClient, classroom_id: int, exam_id: int) -> list[SubjectProblem]:
+    """主观题列表（考题 HTML 在 content.Body）。"""
+    data = client.get_data(
+        "/v/exam/stats/subj_problem_list", classroom_id=classroom_id, exam_id=exam_id,
+    )
+    rows = data.get("problem_list", []) if isinstance(data, dict) else []
+    return [SubjectProblem.model_validate(r) for r in rows]
+
+
+def subj_user_list(
+    client: YuketangClient, classroom_id: int, exam_id: int, problem_id: int,
+    page_size: int = PAGE_SIZE_USERS,
+) -> list[SubjectUser]:
+    """提交学生名单（page 参数循环拉全量；status=0 全部状态）。"""
+    results: list[SubjectUser] = []
+    for page in range(1, _MAX_PAGES + 1):
+        data = client.get_data(
+            "/v/exam/stats/subj_user_list",
+            classroom_id=classroom_id, exam_id=exam_id, problem_id=problem_id,
+            page=page, page_size=page_size, status=0, search_value="", order_key="",
+            reverse=0,
+        )
+        rows = data.get("user_exercise_list", []) if isinstance(data, dict) else []
+        results.extend(SubjectUser.model_validate(r) for r in rows)
+        if len(rows) < page_size:  # 末页（不足一页或空页）→ 收敛
+            break
+    return results
+
+
+def correction(
+    client: YuketangClient, classroom_id: int, exam_id: int,
+    user_id: int, problem_id: int,
+) -> CorrectionDetail:
+    """单生批改详情：正文 + 附件 filelist（fileUrl 直接 GET 可下载，探查 §⑤）。"""
+    data = client.get_data(
+        "/v/exam/correction",
+        classroom_id=classroom_id, exam_id=exam_id,
+        user_id=user_id, problem_id=problem_id,
+    )
+    subj_result = data.get("subj_result") or {} if isinstance(data, dict) else {}
+    detail = CorrectionDetail(
+        content=subj_result.get("content"),
+        attachments=[],
+    )
+    raw_attachments = subj_result.get("attachments") or {}
+    files = raw_attachments.get("filelist") or [] if isinstance(raw_attachments, dict) else []
+    detail.attachments = [AttachmentFile.model_validate(f) for f in files]
+    return detail
+
+
+def page_students(
+    client: YuketangClient, classroom_id: int, role: int = 5,
+    page_size: int = PAGE_SIZE_USERS,
+) -> list[StudentMember]:
+    """全班名单（缺交 = 全班 − 已提交；探查 §④'）。page 参数循环拉全量。"""
+    results: list[StudentMember] = []
+    num_pages: int | None = None
+    for page in range(1, _MAX_PAGES + 1):
+        data = client.get_data(
+            "/api/open/classroom/member/page-students",
+            classroom_id=classroom_id, role=role, page_size=page_size, page=page,
+            order_field="", search="",
+        )
+        rows = data.get("results", []) if isinstance(data, dict) else []
+        results.extend(StudentMember.model_validate(r) for r in rows)
+        if isinstance(data, dict) and isinstance(data.get("num_pages"), int):
+            num_pages = data["num_pages"]
+        # 收敛条件：num_pages 权威（翻了最后一页即停）；无 num_pages 才用
+        # 「不足一页」启发式（否则 2 行/100 页大小时会漏掉后续页）
+        if num_pages is not None:
+            if page >= num_pages:
+                break
+        elif len(rows) < page_size:
+            break
+    return results
+
+
+# ======================================================================
+# 详情聚合辅助（stats —— 探查报告未实测，宽松透传；真数据 E2E 对照修正）
+# ======================================================================
+
+def stats_basic(client: YuketangClient, classroom_id: int, exam_id: int) -> dict:
+    """考试基本统计摘要（papersummary 页数据源之一）。结构未实测 → 原样透传。"""
+    data = client.get_data(
+        "/v/exam/stats/basic", classroom_id=classroom_id, exam_id=exam_id,
+    )
+    return data if isinstance(data, dict) else {}
+
+
+def stats_user(client: YuketangClient, classroom_id: int, exam_id: int) -> dict:
+    """按用户的统计摘要（分数分布/完成情况）。结构未实测 → 原样透传。"""
+    data = client.get_data(
+        "/v/exam/stats/user", classroom_id=classroom_id, exam_id=exam_id,
+    )
+    return data if isinstance(data, dict) else {}

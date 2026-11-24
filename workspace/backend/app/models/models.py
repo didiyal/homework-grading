@@ -46,6 +46,18 @@ class Batch(Base):
     submissions_zip_path: Mapped[str | None] = mapped_column(String(255), comment="提交包 zip 路径")
     roster_path: Mapped[str | None] = mapped_column(String(255), comment="花名册 xlsx 路径")
 
+    # 雨课堂来源信息（v0.2.0 Step 1；manual 来源批次三列均为默认/空）
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual", server_default="manual",
+        comment="批次来源：manual/yuketang",
+    )
+    yuketang_classroom_id: Mapped[int | None] = mapped_column(
+        Integer, comment="雨课堂 classroom_id（yuketang 来源批次；防重复导入应用层判重）"
+    )
+    yuketang_exam_id: Mapped[int | None] = mapped_column(
+        Integer, comment="雨课堂 exam_id（与 classroom_id 联合判重）"
+    )
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), comment="创建时间"
     )
@@ -235,6 +247,32 @@ class BatchStat(Base):
     )
     snapshot: Mapped[dict | None] = mapped_column(JSON, comment="指标快照 JSON")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class YuketangSession(Base):
+    """雨课堂扫码会话：单行语义 = 当前连接（v0.2.0 Step 1）。
+
+    cookie 全量（含 httpOnly）以 Fernet 密文落库（key=settings.ykt_cookie_key，
+    空=每次启动临时密钥重启需重连）；明文只存在于扫码中转浏览器内存，
+    接口响应与日志零回传（v0.2.0 architecture §2/§5）。
+    """
+
+    __tablename__ = "yuketang_sessions"
+    __table_args__ = {"mysql_charset": "utf8mb4"}
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    cookie_encrypted: Mapped[str] = mapped_column(
+        Text, nullable=False, comment="雨课堂全量 Cookie 的 Fernet 密文（JSON 数组）"
+    )
+    wx_user_id: Mapped[int | None] = mapped_column(
+        Integer, comment="雨课堂 user_id（可空：扫码后未回查时为 None）"
+    )
+    connected_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), comment="最近一次扫码连接时间"
+    )
+    last_ok_at: Mapped[datetime | None] = mapped_column(
+        DateTime, comment="最近一次业务接口成功时间（失效检测参考，60s 去抖刷新）"
+    )
 
 
 class LlmCall(Base):

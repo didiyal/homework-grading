@@ -1,0 +1,348 @@
+"""雨课堂扫码中转（v0.2.0 Step 1，决策 D-2026-11-24-29）。
+
+职责（v0.2.0 architecture §1）：
+- 后台 daemon 线程起同步 Playwright 无头 Chromium（**独立临时 user-data-dir**，
+  绝不碰系统浏览器 profile）→ 打开官方登录页 → 截二维码元素图（base64 png）
+  → 轮询登录跳转（URL 离开登录页 / 出现登录态 Cookie = 成功）→
+  ``context.cookies()`` 抓全量（含 httpOnly）→ Fernet 加密存库 → 浏览器销毁。
+- 状态机：disconnected → connecting(携带 qr_image) → connected / failed(原因)。
+- Fernet 加解密 helper：key 来自 settings.ykt_cookie_key；空则临时密钥 +
+  logger.warning（重启需重连，.env.example 已注明）。
+
+红线：只读（扫码登录本身之外零请求）、明文 cookie 零落盘零日志；
+D 方案验证记录见 v0.2.0 architecture.md 末尾补记。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import shutil
+import tempfile
+import threading
+import time
+from datetime import datetime
+from urllib.parse import urlparse
+
+from app.config import get_settings
+from app.errors import AppError
+
+logger = logging.getLogger("grading")
+
+# —— 官方登录页（探查报告 §0：登录 = 微信/雨课堂 APP 扫码）——
+LOGIN_URL = "https://changjiang.yuketang.cn/web?next=/v2/web/index&type=3"
+
+# 扫码等待上限（老师从手机掏出到扫完的宽裕窗口）
+LOGIN_TIMEOUT_SECONDS = 180
+# 登录页加载 / 二维码元素等待
+PAGE_LOAD_TIMEOUT_MS = 30_000
+QR_WAIT_TIMEOUT_MS = 20_000
+
+# 二维码元素候选选择器（D 方案探查 + 登录页改版兜底，按命中序取第一个可见者）
+_QR_SELECTORS = (
+    "img[src*='qrcode']",
+    "img[src^='data:image/png']",
+    "[class*='qrcode'] img",
+    "[class*='qrcode'] canvas",
+    "[id*='qr'] img",
+    "[id*='qr'] canvas",
+    "canvas",
+)
+
+# 登录态判定用的 Cookie 名（出现任一即视为已登录；主判定仍是 URL 离开登录页。
+# xtbz 是雨课堂无条件下发的平台标记，不能作登录判据）
+_SESSION_COOKIE_HINTS = ("session_id", "csrftoken")
+
+
+# ======================================================================
+# Fernet 加解密 helper（key 来自 settings；空 → 临时密钥 + warning）
+# ======================================================================
+
+_FERNET_LOCK = threading.Lock()
+_EPHEMERAL_FERNET: "object | None" = None
+
+
+def _reset_crypto_for_tests() -> None:
+    """重置临时密钥单例（仅测试用：切换固定 key 注入后清缓存）。"""
+    global _EPHEMERAL_FERNET
+    with _FERNET_LOCK:
+        _EPHEMERAL_FERNET = None
+
+
+def _get_fernet():
+    """取当前进程的 Fernet 实例。
+
+    settings.ykt_cookie_key 非空 → 用之（稳定的跨重启密钥）；
+    为空 → 进程内生成临时密钥（重启即失效，已存会话需重连），只 warning 一次。
+    """
+    global _EPHEMERAL_FERNET
+    from cryptography.fernet import Fernet
+
+    key = get_settings().ykt_cookie_key
+    if key:
+        return Fernet(key.encode())
+
+    with _FERNET_LOCK:
+        if _EPHEMERAL_FERNET is None:
+            logger.warning(
+                "YKT_COOKIE_KEY 未配置：雨课堂凭证改用临时加密密钥，"
+                "服务重启后已存会话将解不开，需重新扫码连接"
+            )
+            _EPHEMERAL_FERNET = Fernet(Fernet.generate_key())
+        return _EPHEMERAL_FERNET
+
+
+def encrypt_cookies(cookies: list[dict]) -> str:
+    """全量 cookie（playwright 格式 dict 列表）→ JSON → Fernet 密文（utf-8 str）。"""
+    plaintext = json.dumps(cookies, ensure_ascii=False)
+    return _get_fernet().encrypt(plaintext.encode()).decode()
+
+
+def decrypt_cookies(token: str) -> list[dict]:
+    """库中密文 → cookie dict 列表。密钥不符/密文损坏 → 401 过期码（需重扫）。"""
+    from cryptography.fernet import InvalidToken
+
+    try:
+        plaintext = _get_fernet().decrypt(token.encode())
+        data = json.loads(plaintext)
+    except (InvalidToken, ValueError) as exc:  # 密钥更换 / 密文损坏
+        raise AppError(
+            "yuketang_session_expired",
+            "雨课堂凭证解密失败（加密密钥已更换或服务重启），请重新扫码连接",
+            status_code=401,
+        ) from exc
+    if not isinstance(data, list):
+        raise AppError(
+            "yuketang_session_expired", "雨课堂凭证格式异常，请重新扫码连接", status_code=401
+        )
+    return data
+
+
+# ======================================================================
+# 会话状态机（模块级单例 + 锁；与 yuketang_sessions 表行双源合一）
+# ======================================================================
+
+_STATE_LOCK = threading.Lock()
+_AUTH_STATE: dict = {
+    "state": "disconnected",   # disconnected / connecting / connected / failed
+    "qr_image": None,          # base64 png（connecting 阶段由中转浏览器截图）
+    "connected_at": None,
+    "wx_user_id": None,
+    "failed_reason": None,
+}
+
+
+def _set_state(**fields) -> None:
+    """线程安全地更新状态机（worker 线程与请求线程共用）。"""
+    with _STATE_LOCK:
+        _AUTH_STATE.update(fields)
+
+
+def _reset_state() -> None:
+    with _STATE_LOCK:
+        _AUTH_STATE.clear()
+        _AUTH_STATE.update(
+            state="disconnected", qr_image=None, connected_at=None,
+            wx_user_id=None, failed_reason=None,
+        )
+
+
+def _store_session(db, cookie_encrypted: str) -> None:
+    """把密文落库（单行语义：有行则覆盖）。worker 线程自己开短事务。"""
+    from app.models import YuketangSession
+
+    now = datetime.now()
+    row = db.query(YuketangSession).first()
+    if row is None:
+        row = YuketangSession(cookie_encrypted=cookie_encrypted, connected_at=now)
+        db.add(row)
+    else:
+        row.cookie_encrypted = cookie_encrypted
+        row.connected_at = now
+    row.last_ok_at = now
+    db.commit()
+
+
+def get_state_snapshot(db) -> dict:
+    """GET /session 的状态快照（**零凭证字段回传**）。
+
+    内存态与库行双源合一：库有行而内存 disconnected（服务重启场景）→ 视为已连接；
+    wx_user_id 当前无回查链路，恒为库行值（None 可空）。
+    """
+    from app.models import YuketangSession
+
+    row = db.query(YuketangSession).first()
+    with _STATE_LOCK:
+        snap = dict(_AUTH_STATE)
+    if row is not None:
+        if snap["state"] == "disconnected":
+            snap["state"] = "connected"
+        snap["connected_at"] = row.connected_at
+        snap["wx_user_id"] = row.wx_user_id
+    else:
+        # 库行已被清（断开）但内存态残留 connected → 拉回
+        if snap["state"] == "connected":
+            snap["state"] = "disconnected"
+            snap["connected_at"] = None
+            snap["wx_user_id"] = None
+    # qr_image 只在 connecting 态有意义
+    if snap["state"] != "connecting":
+        snap.pop("qr_image", None)
+    return snap
+
+
+def start_connect(db) -> None:
+    """发起扫码中转（POST /connect）。
+
+    已连接（库有行或内存 connected）→ 409 already_connected；
+    connecting 中 → 409 connecting；否则置 connecting 并起 daemon 线程。
+    """
+    from app.models import YuketangSession
+
+    with _STATE_LOCK:
+        state = _AUTH_STATE["state"]
+    if db.query(YuketangSession).first() is not None or state == "connected":
+        raise AppError(
+            "yuketang_already_connected", "雨课堂已连接，请先断开再重连", status_code=409
+        )
+    if state == "connecting":
+        raise AppError(
+            "yuketang_connecting", "雨课堂扫码连接进行中，请稍候", status_code=409
+        )
+
+    _set_state(
+        state="connecting", qr_image=None, connected_at=None,
+        wx_user_id=None, failed_reason=None,
+    )
+    _spawn_worker()
+
+
+def _spawn_worker() -> None:
+    """起扫码 worker 线程（独立函数便于测试注入 fake）。"""
+    t = threading.Thread(target=_connect_worker, name="yuketang-connect", daemon=True)
+    t.start()
+
+
+def delete_session(db) -> None:
+    """断开连接（DELETE /session）：清库行 + 复位状态机。"""
+    from app.models import YuketangSession
+
+    db.query(YuketangSession).delete()
+    db.commit()
+    _reset_state()
+
+
+# ======================================================================
+# 扫码 worker（后台 daemon 线程）
+# ======================================================================
+
+def _is_logged_in_url(url: str) -> bool:
+    """URL 离开登录页 = 成功：路径进入 /v2/web/*（登录页本身路径是 /web）。"""
+    path = urlparse(url).path
+    return path.startswith("/v2/web")
+
+
+def _has_session_cookie(cookies: list[dict]) -> bool:
+    """辅助判定：抓到的 cookie 里出现登录态特征名（探查报告 §0：会话=同域 Cookie）。"""
+    names = {c.get("name", "").lower() for c in cookies}
+    return any(hint in names for hint in _SESSION_COOKIE_HINTS)
+
+
+def _capture_qr(page) -> str | None:
+    """截二维码元素图 → base64 png；找不到候选元素返回 None（下轮轮询重试）。"""
+    for selector in _QR_SELECTORS:
+        try:
+            el = page.query_selector(selector)
+            if el is None or not el.is_visible():
+                continue
+            png = el.screenshot(type="png")
+            return base64.b64encode(png).decode()
+        except Exception:  # noqa: BLE001  单个候选失败继续试下一个（改版兜底）
+            continue
+    return None
+
+
+def _connect_worker() -> None:
+    """扫码中转主流程（daemon 线程）：临时 profile 无头浏览器 → 二维码 → 抓 cookie。
+
+    独立临时 user-data-dir（launch_persistent_context）：绝不碰系统浏览器 profile；
+    任何异常都收敛为 failed 状态 + 原因，浏览器与临时目录必定销毁。
+    """
+    from app.db import SessionLocal
+
+    user_data_dir = tempfile.mkdtemp(prefix="ykt_qr_")
+    pw = None
+    ctx = None
+    try:
+        from playwright.sync_api import sync_playwright
+
+        pw = sync_playwright().start()
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir,
+            headless=True,
+            viewport={"width": 1280, "height": 800},
+            args=["--no-first-run", "--no-default-browser-check"],
+        )
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        page.goto(LOGIN_URL, wait_until="domcontentloaded", timeout=PAGE_LOAD_TIMEOUT_MS)
+
+        # 二维码：先等一帧再截（官方页自行生成并轮询刷新）
+        qr_image = None
+        try:
+            page.wait_for_selector(",".join(_QR_SELECTORS), timeout=QR_WAIT_TIMEOUT_MS)
+        except Exception:  # noqa: BLE001  等不到也继续——轮询里还有截图机会
+            pass
+        qr_image = _capture_qr(page)
+        if qr_image:
+            _set_state(qr_image=qr_image)
+
+        deadline = time.time() + LOGIN_TIMEOUT_SECONDS
+        cookies: list[dict] = []
+        while time.time() < deadline:
+            # 主判定：URL 离开登录页 = 登录成功
+            if _is_logged_in_url(page.url):
+                cookies = ctx.cookies()
+                break
+            if not qr_image:
+                qr_image = _capture_qr(page)
+                if qr_image:
+                    _set_state(qr_image=qr_image)
+            page.wait_for_timeout(1000)
+            # 辅助判定：SPA 可能不换 URL 只种登录态 Cookie（改版兜底）
+            try:
+                cookies = ctx.cookies()
+            except Exception:  # noqa: BLE001
+                cookies = []
+            if cookies and _has_session_cookie(cookies):
+                break
+
+        if not cookies:
+            _set_state(
+                state="failed",
+                failed_reason=f"扫码超时（{LOGIN_TIMEOUT_SECONDS} 秒内未检测到登录）",
+            )
+            return
+
+        token = encrypt_cookies(cookies)
+        with SessionLocal() as db:
+            _store_session(db, token)
+        _set_state(
+            state="connected", qr_image=None, failed_reason=None,
+            connected_at=datetime.now(),
+        )
+        logger.info("雨课堂扫码连接成功（cookie 已加密入库，共 %d 条）", len(cookies))
+    except Exception as exc:  # noqa: BLE001  worker 内任何异常收敛为 failed
+        logger.exception("雨课堂扫码中转失败：%s", type(exc).__name__)
+        _set_state(state="failed", failed_reason=str(exc)[:300])
+    finally:
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if pw is not None:
+            try:
+                pw.stop()
+            except Exception:  # noqa: BLE001
+                pass
+        shutil.rmtree(user_data_dir, ignore_errors=True)
