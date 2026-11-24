@@ -16,6 +16,7 @@ from app.db import get_db
 from app.errors import AppError
 from app.integrations.yuketang import api as ykt_api
 from app.integrations.yuketang import auth
+from app.integrations.yuketang import importer
 from app.integrations.yuketang.client import YuketangClient
 
 router = APIRouter(prefix="/api/yuketang", tags=["yuketang"])
@@ -116,3 +117,30 @@ def get_exam_detail(
         "problems": [p.model_dump() for p in problems],
         **stats,
     }
+
+
+# ======================================================================
+# 导入管线（v0.2.0 Step 4，architecture §4：后台线程三材料生成 → 复用既有 parse）
+# ======================================================================
+
+@router.post("/import")
+def start_yuketang_import(body: importer.ImportRequest, db: Session = Depends(get_db)) -> dict:
+    """发起雨课堂导入（POST /api/yuketang/import，body = classroom_id + exam_id）。
+
+    门（importer.start_import 内）：会话已连（400 yuketang_not_connected）→
+    防重复（409 yuketang_import_exists，failed 批次不挡重试）→ 进程内导入线程
+    存活（409 yuketang_import_running）。通过后建批次（running）并起后台线程，
+    返回 {batch_id}；老师随后轮询进度，批次回 pending 走既有契约 → 批改流程。
+    """
+    result = importer.start_import(db, body.classroom_id, body.exam_id)
+    return {"ok": True, **result}
+
+
+@router.get("/import/{batch_id}/progress")
+def yuketang_import_progress(batch_id: int, db: Session = Depends(get_db)) -> dict:
+    """导入进度轮询（GET /api/yuketang/import/{batch_id}/progress）。
+
+    复用 GET /progress 的读法：progress snapshot + batch.status + error；
+    importing 阶段回 phase/imported/total/detail，parse 完成后转既有 done/total 形态。
+    """
+    return {"ok": True, **importer.read_import_progress(db, batch_id)}
