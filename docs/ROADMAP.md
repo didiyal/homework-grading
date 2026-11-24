@@ -16,11 +16,12 @@
 - [x] **实测驱动的两项补救**（✅ 2026-11-23）：①P-021 批改失败死态修复——对账 GET 改纯读（修复并发写 `students` 撞唯一键导致整批 failed）、入库 savepoint 兜底、`failed` 批次可重跑、失败原因透出到进度页（决策 D-2026-11-23-26）；②P-022 复核清单站内预览——每行「预览」弹窗展示模型实际读取的正文与内嵌图（只读，不写库不写盘），「下载」保留原文件
 - [x] **公共组件抽取降耦**（✅ 2026-11-21 完成，215 passed + tests 零触碰 + 六页实测；2026-11-20 代码审查驱动）：纯重构、行为零变更，验收 = 全量测试全绿 + build + 六页实测。前端五项（3 页重复的批次状态 effect → `useBatchStatus`；22 处错误文案 + 逃逸断言 → `errText`+`ErrorCode`；26 处手拼 URL + 导出逻辑重复两份 → `api/batches.ts` 端点层；双启动路径与双 2000 → `usePolling`；页面 loading/error 骨架 → `PageState`）；后端五项（两份同名 404 函数 + 5 处手写 → `repo.py`；`"running"` 散落 6 处 → `constants.py`；RFC5987 / materials / data 根各单源）。逐项 file:line 清单见 development/v0.1.1/refactor-plan.md
 
-### v0.2.0 · 雨课堂对接
+### v0.2.0 · 雨课堂对接（2026-11-24 用户定版；学情分析深化与个案 AI 深度复核后移 v0.3.0）
 
-- [ ] 雨课堂扫码登录 + 老师信息获取（接口链路复刻 homework-statistics，先逆向验证）
-- [ ] 班级 / 课程 / 考试 / 作业选择，附件自动下载（替代 zip 上传）
-- [ ] 雨课堂学生名单拉取（花名册的可选替代）
+- [x] **接口探查（P-031，✅ 2026-11-24 完成，只读纪律）**：班级 → 考试 → 提交 → 附件**五步链路全部实测打通**（报告：[development/v0.2.0/yuketang-api-recon.md](development/v0.2.0/yuketang-api-recon.md)）——`courses/list` → `logs/teach` / `get_export_activities`（**exam_id == courseware_id**）→ `subj_problem_list`（考题 HTML 可直接作作业要求）→ `subj_user_list`（学号/姓名/提交时间）→ `correction`（附件 fileUrl 直接可下，端到端 docx 验证）；数据形态结论 = **逐生拆分，无需适配大压缩包**；参考项目 homework-statistics 三个核心接口确认仍有效
+- [ ] 雨课堂扫码登录 + 老师信息获取（Cookie 抓取与续期策略）
+- [ ] 班级 / 考试 / 作业选择，附件自动下载（替代 zip 上传；考题 HTML → assignment 材料）
+- [ ] 雨课堂学生名单拉取（花名册可选替代；名单接口待探）
 - [ ] 系统账号绑定
 - [ ] 部署上云（用户服务器，接入前盘点清理；沙箱方案 D-18：Docker+KVM 微虚拟机防逃逸）
 
