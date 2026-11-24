@@ -6,6 +6,7 @@
 
 ### 进行中
 
+- 2026-11-24 **文档** v0.2.0 设计定稿落档：product 增量（FR-V020-01~06 / AC-V020-01~05：扫码连接 / 班级·考试选择 / 考试详情只读 / **一键导入三材料自动生成** / 批次来源标注）+ development（集成层 `app/integrations/yuketang/` 架构、**导入管线复用 parse 路径六页引擎零改动**、Step 1~6 拆解、脱敏 fixtures 测试策略）+ 三项决策落 decision-log（D-29 Cookie 获取=Playwright 扫码中转主路径+纯 HTTP 逆向实现期验证、D-30 动线/下载策略/名单自动生成）。设计依据全部来自 P-031 探查实测；**待用户评审后按 Step 1 拆卡派工**
 - 2026-11-24 **规划 + 探查** v0.2.0 定版为**雨课堂对接**（D-2026-11-24-28 用户拍板；学情分析深化与个案 AI 深度复核后移 v0.3.0）。第一步接口探查（P-031 / #504，**全程只读纪律**）：登录态实测 + homework-statistics 参考对照，**班级 → 考试 → 提交 → 附件五步链路全部打通**——①`courses/list` 课程班级树；②考试清单双来源（`logs/teach` / `get_export_activities`，**exam_id == courseware_id**）；③`subj_problem_list` 主观题列表（考题 HTML 可直接作作业要求材料）；④`subj_user_list` 提交名单（学号/姓名/提交时间，与 zip 命名约定天然对齐）；⑤`correction` 附件 `fileUrl` 直接可下（端到端 docx 下载验证后临时目录即清理）。**数据形态结论：逐生拆分，无需适配大压缩包**；「批量下载」按钮走服务端异步导出任务（本次未触发=避免写副作用，实现阶段再评估）。探查报告：[development/v0.2.0/yuketang-api-recon.md](development/v0.2.0/yuketang-api-recon.md)
 
 ## v0.1.1 - 2026-11-24（已发布，tag `v0.1.1` → `050cef2`）

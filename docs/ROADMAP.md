@@ -18,12 +18,12 @@
 
 ### v0.2.0 · 雨课堂对接（2026-11-24 用户定版；学情分析深化与个案 AI 深度复核后移 v0.3.0）
 
-- [x] **接口探查（P-031，✅ 2026-11-24 完成，只读纪律）**：班级 → 考试 → 提交 → 附件**五步链路全部实测打通**（报告：[development/v0.2.0/yuketang-api-recon.md](development/v0.2.0/yuketang-api-recon.md)）——`courses/list` → `logs/teach` / `get_export_activities`（**exam_id == courseware_id**）→ `subj_problem_list`（考题 HTML 可直接作作业要求）→ `subj_user_list`（学号/姓名/提交时间）→ `correction`（附件 fileUrl 直接可下，端到端 docx 验证）；数据形态结论 = **逐生拆分，无需适配大压缩包**；参考项目 homework-statistics 三个核心接口确认仍有效
-- [ ] 雨课堂扫码登录 + 老师信息获取（Cookie 抓取与续期策略）
-- [ ] 班级 / 考试 / 作业选择，附件自动下载（替代 zip 上传；考题 HTML → assignment 材料）
-- [ ] 雨课堂学生名单拉取（花名册可选替代；名单接口待探）
-- [ ] 系统账号绑定
-- [ ] 部署上云（用户服务器，接入前盘点清理；沙箱方案 D-18：Docker+KVM 微虚拟机防逃逸）
+- [x] **接口探查（P-031，✅ 2026-11-24 完成，只读纪律）**：班级 → 考试 → 提交 → 附件**五步链路全部实测打通**（报告：[development/v0.2.0/yuketang-api-recon.md](development/v0.2.0/yuketang-api-recon.md)）——`courses/list` → `logs/teach` / `get_export_activities`（**exam_id == courseware_id**）→ `subj_problem_list`（考题 HTML 可直接作作业要求）→ `subj_user_list`（学号/姓名/提交时间）→ `correction`（附件 fileUrl 直接可下，端到端 docx 验证）+ **名单补探 `page-students`**（全班一页拉全，缺交 = 全班 − 已提交，花名册 xlsx 雨课堂路径不需要）；数据形态结论 = **逐生拆分，无需适配大压缩包**；参考项目 homework-statistics 三个核心接口确认仍有效
+- [x] **设计定稿（✅ 2026-11-24）**：动线（班级选择 → 考试列表 → **考试详情只读 → 点「批改」才进导入** → 契约页，现有流程全复用）/ 下载策略（脚本思路自循环批量）/ Cookie 获取（**Playwright 扫码中转主路径 + 纯 HTTP 逆向实现期验证**，用户接受 Docker 装 Chromium 代价）三决策定案（D-2026-11-24-29/30）；product 增量（FR/AC-V020）+ development 三份落档，**待用户评审后按 Step 1 拆卡**
+- [ ] 扫码连接 + Cookie 凭证管理（FR-V020-01 / task-breakdown Step 1）
+- [ ] 班级 / 考试 / 考试详情页 + 一键导入三材料（FR-V020-02~06 / Step 2~4）
+- [ ] 系统账号绑定（后移，本版不做；见 delta「不做」清单）
+- [ ] 部署上云（用户服务器；沙箱方案 D-18；Docker 镜像装 Chromium + 公网最小鉴权决策随发布收口）
 
 ### v0.3.0 · 学情分析增强
 
