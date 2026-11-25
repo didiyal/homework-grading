@@ -18,6 +18,11 @@ from app.integrations.yuketang.client import YuketangClient
 # 分页循环的保险上限（防雨课堂改版后 num_pages 异常导致的无限循环）
 _MAX_PAGES = 200
 
+# teach_log 的 offset 语义 = 「返回前 N 条」（累积式，实测 offset=50 一次拉全
+# 20 条活动/11 张试卷且 has_more=False；2026-11-25 真数据探明——原来 offset=1
+# 只返回 1 条导致「考试列表只有一张」）。取 200 兜住整学期日志，一次拉全。
+_TEACH_LOG_OFFSET = 200
+
 # 全量名单的单页大小（探查实测：80 人一页拉完）
 PAGE_SIZE_USERS = 100
 
@@ -140,7 +145,7 @@ def teach_log(client: YuketangClient, classroom_id: int, actype: int = -1) -> li
     """动态日志（actype=-1 全量；actype=100 实测返回空 → 调方按 type 过滤 type=5）。"""
     data = client.get_data(
         f"/v2/api/web/logs/teach/{classroom_id}",
-        actype=actype, prev_id=-1, offset=1, sort=-1,
+        actype=actype, prev_id=-1, offset=_TEACH_LOG_OFFSET, sort=-1,
     )
     rows = data.get("activities", []) if isinstance(data, dict) else []
     return [Activity.model_validate(r) for r in rows]

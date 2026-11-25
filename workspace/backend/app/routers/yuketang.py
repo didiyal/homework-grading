@@ -98,12 +98,17 @@ def get_exam_detail(
 ) -> dict:
     """考试详情聚合（只读 GET）：subj_problem_list 题目列表 + stats 摘要。
 
-    stats_basic / stats_user 接口结构未实测（探查报告 §3）——失败时降级为
-    error 字段透出，不让整个详情页打不开；subj_problem_list 是承重字段，
-    失败直接抛 AppError。
+    真数据实测（2026-11-25）：无主观题的考试（如课堂习题）雨课堂自己的
+    subj_problem_list 会返回 500——**题目列表失败降级为空 + note 透出**，
+    前端对无主观题禁用「批改」按钮；stats 同样降级为 error 字段。
+    任何子源失败都不让详情页打不开（502 已实测踩中）。
     """
     with _client(db) as client:
-        problems = ykt_api.subj_problem_list(client, classroom_id, exam_id)
+        try:
+            problems = ykt_api.subj_problem_list(client, classroom_id, exam_id)
+            problems_note = ""
+        except AppError as exc:
+            problems, problems_note = [], f"题目列表不可用（{exc.code}）——该考试可能无主观题"
         stats: dict[str, dict] = {}
         for name, fn in (("stats_basic", ykt_api.stats_basic), ("stats_user", ykt_api.stats_user)):
             try:
@@ -115,6 +120,7 @@ def get_exam_detail(
         "exam_id": exam_id,
         "classroom_id": classroom_id,
         "problems": [p.model_dump() for p in problems],
+        "problems_note": problems_note,
         **stats,
     }
 
