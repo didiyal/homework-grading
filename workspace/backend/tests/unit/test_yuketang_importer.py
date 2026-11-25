@@ -218,11 +218,15 @@ def make_services(
     fail_on_url: str | None = None,
     block_on_url: str | None = None,
     block_event: threading.Event | None = None,
+    correction_by_user: dict[int, ykt_api.CorrectionDetail] | None = None,
+    teach_log_activities: list | None = None,
 ) -> importer.ImportServices:
     """注入全套 fake 的 ImportServices（api 全走 fixtures，下载走假流）。
 
     real_parse=False → parse_and_persist 注入 stub（返回 3 生入库计数）；
     real_parse=True → 真 parse_and_persist（真 docx 字节全链路）。
+    correction_by_user → user_id 覆盖表（P-036 纯文字等变体，未覆盖走 fixtures）；
+    teach_log_activities → teach_log 活动列表覆盖（批次名匹配键变体）。
     """
     problems, users, members, courses, activities = _models_from_fixtures()
 
@@ -237,12 +241,19 @@ def make_services(
             assert block_event.wait(timeout=10), "阻塞下载器等待超时"
         yield (download_blobs or {}).get(url, b"fake-attachment-bytes")
 
+    def correction(client, cid, eid, user_id, problem_id):
+        if correction_by_user and user_id in correction_by_user:
+            return correction_by_user[user_id]
+        return _fixture_correction(user_id)
+
     return importer.ImportServices(
         courses_list=lambda client: courses,
-        teach_log=lambda client, cid: activities,
+        teach_log=lambda client, cid: (
+            activities if teach_log_activities is None else teach_log_activities
+        ),
         subj_problem_list=lambda client, cid, eid: problems,
         subj_user_list=lambda client, cid, eid, pid, page_size=100: users,
-        correction=lambda client, cid, eid, user_id, problem_id: _fixture_correction(user_id),
+        correction=correction,
         page_students=lambda client, cid: members,
         download=download,
         parse_and_persist=(
@@ -745,3 +756,140 @@ class TestRoutes:
         finally:
             app.dependency_overrides.pop(get_db, None)
             engine.dispose()
+
+
+# ======================================================================
+# P-036：纯文字答案学生导入 + 批次名考试标题匹配（courseware_id）
+# ======================================================================
+
+def _text_only_detail(content_html: str) -> ykt_api.CorrectionDetail:
+    """纯文字 correction 变体：attachments 空壳 + 答卷文本（api.correction 同款拍平）。"""
+    return _detail_from_subj_result({"content": content_html, "attachments": {}})
+
+
+class TestTextOnlyAnswers:
+    def test_content_only_student_docx_into_zip(self, unit_db, unit_storage):
+        """无附件 + 答卷文本非空 → 同约定命名 docx 进 zip，python-docx 读回含文本。"""
+        db, _ = unit_db
+        trace: list[dict] = []
+        html = "<p>实验思路说明第一段</p><p>结论：正常<br>完毕</p>"
+        services = make_services(trace=trace, correction_by_user={940002: _text_only_detail(html)})
+        batch_id = start(unit_db, services)["batch_id"]
+        assert wait_status(db, batch_id, "pending") == "pending"
+
+        docx_name = (
+            f"{SID_B}-测试学生乙@2026-10-10-00-12-00#{SID_B}-测试学生乙-软件工程实验一(样例).docx"
+        )
+        zip_path = unit_storage / "uploads" / str(batch_id) / "submissions.zip"
+        with zipfile.ZipFile(zip_path) as zf:
+            names = sorted(zf.namelist())
+            assert docx_name in names  # 命名约定与附件完全一致（学号-姓名@时间#原名）
+            docx_blob = zf.read(docx_name)
+        assert len(names) == 4  # 甲 1 附件 + 乙纯文字 1 + 丙 2 附件
+
+        from docx import Document
+
+        doc = Document(io.BytesIO(docx_blob))
+        text = "\n".join(p.text for p in doc.paragraphs)
+        assert "实验思路说明第一段" in text
+        assert "结论：正常" in text and "完毕" in text  # HTML 块边界→换行进 docx
+
+        # 轨迹：乙的条目走 text_answer 步（sid/file 透出），附件步不受影响
+        assert [s["step"] for s in trace].count("text_answer") == 1
+        text_step = next(s for s in trace if s["step"] == "text_answer")
+        assert text_step["sid"] == SID_B and text_step["file"] == docx_name
+        assert [s["step"] for s in trace].count("download") == 3
+
+    def test_content_only_real_parse_includes_student(self, unit_db, unit_storage):
+        """真 parse 链路：纯文字学生经 docx 兜底入库（04 班 3 人被错标「缺交」的场景）。"""
+        db, _ = unit_db
+        services = make_services(
+            real_parse=True,
+            download_blobs=_real_docx_blobs(),
+            correction_by_user={940002: _text_only_detail("<p>乙的文字答卷正文（假数据）</p>")},
+        )
+        batch_id = start(unit_db, services)["batch_id"]
+        assert wait_status(db, batch_id, "pending") == "pending"
+
+        db.expire_all()
+        sids = sorted(s.sid for s in db.query(Student).filter(Student.batch_id == batch_id).all())
+        assert sids == [SID_A, SID_B, SID_C]  # 乙（纯文字）不再缺交
+        rows = (
+            db.query(Student, Submission)
+            .join(Submission, Submission.student_id == Student.id)
+            .filter(Student.batch_id == batch_id)
+            .all()
+        )
+        by_sid = {st.sid: sub.text_len for st, sub in rows}
+        assert by_sid[SID_B] > 0  # 生成的 docx 正文真被 parse 解出
+
+    def test_no_attachment_and_empty_text_skipped(self, unit_db, unit_storage):
+        """无附件且答卷文本空 → 该生不入 zip（真缺交，交名单并差标出）。"""
+        db, _ = unit_db
+        services = make_services(correction_by_user={940002: _text_only_detail("")})
+        batch_id = start(unit_db, services)["batch_id"]
+        assert wait_status(db, batch_id, "pending") == "pending"
+
+        zip_path = unit_storage / "uploads" / str(batch_id) / "submissions.zip"
+        with zipfile.ZipFile(zip_path) as zf:
+            names = zf.namelist()
+        assert len(names) == 3  # 甲 1 + 丙 2，乙无条目
+        assert not [n for n in names if n.startswith(f"{SID_B}-")]
+
+
+class TestExamTitleMatching:
+    """批次名考试标题匹配键（P-032 实测 exam_id 即 courseware_id，P-036 修匹配键）。"""
+
+    def _services_with_activities(self, rows: list[dict]) -> importer.ImportServices:
+        return importer.ImportServices(
+            teach_log=lambda client, cid: [ykt_api.Activity.model_validate(r) for r in rows]
+        )
+
+    def test_courseware_id_match_wins(self):
+        """真数据形态：act.id 与 exam_id 不同、courseware_id 相同 → 取到标题。"""
+        services = self._services_with_activities([
+            {"type": 5, "id": 999999, "courseware_id": EXAM_ID, "title": "真考试标题"},
+        ])
+        assert importer._exam_title(services, DummyClient(), CLASSROOM_ID, EXAM_ID) == "真考试标题"
+
+    def test_activity_id_still_fallback(self):
+        """旧数据兜底：courseware_id 缺失而 act.id == exam_id → 仍取到标题。"""
+        services = self._services_with_activities([
+            {"type": 5, "id": EXAM_ID, "courseware_id": None, "title": "仅id匹配"},
+        ])
+        assert importer._exam_title(services, DummyClient(), CLASSROOM_ID, EXAM_ID) == "仅id匹配"
+
+    def test_no_match_or_no_title_falls_back(self):
+        """找不到该考试 / title 缺失 → 回退 考试{id}（不抛错不阻断导入）。"""
+        absent = self._services_with_activities([
+            {"type": 5, "id": 888888, "courseware_id": 888888, "title": "别的考试"},
+        ])
+        assert importer._exam_title(absent, DummyClient(), CLASSROOM_ID, EXAM_ID) == f"考试{EXAM_ID}"
+        untitled = self._services_with_activities([
+            {"type": 5, "id": EXAM_ID, "courseware_id": EXAM_ID, "title": None},
+        ])
+        assert importer._exam_title(untitled, DummyClient(), CLASSROOM_ID, EXAM_ID) == f"考试{EXAM_ID}"
+
+
+class TestBatchNameUsesExamTitle:
+    def test_name_contains_real_title(self, unit_db, unit_storage):
+        """fake teach_log 含 title（act.id≠exam_id、courseware_id==exam_id）→ 批次名含标题。"""
+        db, _ = unit_db
+        acts = [ykt_api.Activity.model_validate({
+            "type": 5, "id": 999999, "courseware_id": EXAM_ID, "title": "实验一真名",
+        })]
+        batch_id = start(unit_db, make_services(teach_log_activities=acts))["batch_id"]
+        assert wait_status(db, batch_id, "pending") == "pending"
+        db.expire_all()
+        assert db.get(Batch, batch_id).name == "雨课堂-实验一真名-2026秋-(01)000T0001"
+
+    def test_name_falls_back_without_title(self, unit_db, unit_storage):
+        """fake teach_log 缺 title → 回退旧格式 雨课堂-考试{id}-班级名。"""
+        db, _ = unit_db
+        acts = [ykt_api.Activity.model_validate({
+            "type": 5, "id": EXAM_ID, "courseware_id": EXAM_ID, "title": None,
+        })]
+        batch_id = start(unit_db, make_services(teach_log_activities=acts))["batch_id"]
+        assert wait_status(db, batch_id, "pending") == "pending"
+        db.expire_all()
+        assert db.get(Batch, batch_id).name == f"雨课堂-考试{EXAM_ID}-2026秋-(01)000T0001"

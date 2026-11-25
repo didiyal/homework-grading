@@ -8,6 +8,7 @@
     subj_problem_list → assignment.docx（考题 HTML 纯文本化）
     page_students     → roster.xlsx（全班名单，缺交 = 并差由既有对账标出）
     subj_user_list ×题 → correction → 附件流式下载 → submissions.zip（临时名原子 rename）
+      （无附件而答卷文本非空 → 纯文字 docx 兜底进 zip，P-036：纯文字提交不再漏抓）
     → 写回 Batch 三字段 + Roster 行（uploads.py:52-79 同款绑定）
     → parse_and_persist（同线程独立 Session，本体零改动）→ 批次回 pending
 
@@ -165,6 +166,16 @@ def html_to_text(html: str) -> str:
     return "\n".join(ln for ln in lines if ln)
 
 
+def _add_html_text(doc, html: str) -> None:
+    """HTML → 纯文本 → docx 段落（一行一段）——考题 assignment 与纯文字答卷共用。
+
+    纯文本化统一走 html_to_text（块边界→换行、实体反转义、空行丢弃），
+    两处共用本函数防止重复实现分叉（P-036）。
+    """
+    for line in html_to_text(html or "").splitlines():
+        doc.add_paragraph(line)
+
+
 def build_assignment_docx(problems: list, dir_path: Path) -> Path:
     """subj_problem_list 各题 content.Body → assignment.docx（多题按序合并）。
 
@@ -176,8 +187,7 @@ def build_assignment_docx(problems: list, dir_path: Path) -> Path:
     doc = Document()
     for idx, problem in enumerate(problems, 1):
         doc.add_paragraph(f"——第 {idx} 题——")
-        for line in html_to_text(problem.content.Body or "").splitlines():
-            doc.add_paragraph(line)
+        _add_html_text(doc, problem.content.Body or "")
 
     final = dir_path / f"{_FIXED_BASENAME['assignment']}.docx"
     tmp = dir_path / f"{_FIXED_BASENAME['assignment']}.docx.tmp"
@@ -234,14 +244,14 @@ def _sanitize_filename(name: str) -> str:
     return _UNSAFE_NAME_RE.sub("_", name or "").strip() or "file"
 
 
-def _submission_arcname(user, att, used_names: set[str]) -> str:
+def _submission_arcname(user, original: str, used_names: set[str]) -> str:
     """zip 内条目名：学号-姓名@提交时间#原名.ext（homework-statistics 同款命名约定）。
 
-    提交时间空格→-、冒号→-；zip 内重名兜底（同生跨题同名附件）在扩展名前追加
-    (重复n)，学号-姓名前缀不动（parse_zip 的 DEFAULT_ID_RE 照常命中）。
+    提交时间空格→-、冒号→-；zip 内重名兜底（同生跨题同名附件/多题纯文字答卷）
+    在扩展名前追加 (重复n)，学号-姓名前缀不动（parse_zip 的 DEFAULT_ID_RE 照常命中）。
     """
     ts = re.sub(r"\s+", "-", user.submit_time or "").replace(":", "-")
-    original = _sanitize_filename(att.fileName or f"file{att.fileID or ''}")
+    original = _sanitize_filename(original)
     name = f"{user.number}-{user.name}@{ts}#{original}"
     if name in used_names:
         stem, ext = os.path.splitext(name)
@@ -251,6 +261,23 @@ def _submission_arcname(user, att, used_names: set[str]) -> str:
         name = f"{stem}(重复{n}){ext}"
     used_names.add(name)
     return name
+
+
+def _text_answer_docx_bytes(html: str) -> bytes:
+    """纯文字答卷 → docx 字节（zip 条目用；python-docx 内存生成，零落盘）。
+
+    段落化与 assignment 同款（_add_html_text 共享）；parse_zip 的 .docx 分支
+    （python-docx 真解析）可直接读回。
+    """
+    import io
+
+    from docx import Document
+
+    doc = Document()
+    _add_html_text(doc, html)
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
 
 
 def _collect_submission_entries(services: ImportServices, client, classroom_id: int, exam_id: int,
@@ -270,16 +297,46 @@ def _collect_submission_entries(services: ImportServices, client, classroom_id: 
     return list(users.values()), entries
 
 
+def _write_submission_files(services: ImportServices, client, zf: zipfile.ZipFile, user,
+                            detail, assignment_name: str, used_names: set[str]) -> int:
+    """单生单题 correction → zip 条目：附件优先逐份下载；无附件而答卷文本非空 →
+    纯文字 docx 兜底（P-036：纯文字提交学生此前被漏抓、被并差错标「缺交」）。
+
+    条目名沿用附件同款约定 `学号-姓名@提交时间#原名`，纯文字的原名取
+    `学号-姓名-{作业名}.docx`（作业名 = 考试标题，对齐学生真实命名习惯），
+    保证 parse_zip 按 学号-姓名 前缀照常命中。返回写入条目数。
+    """
+    n = 0
+    for att in detail.attachments:
+        if not att.fileUrl:
+            continue
+        arcname = _submission_arcname(user, att.fileName or f"file{att.fileID or ''}", used_names)
+        _step(services, "download", sid=user.number, file=arcname)
+        with zf.open(arcname, "w") as out:
+            for chunk in services.download(client, att.fileUrl):
+                out.write(chunk)
+        n += 1
+    if n == 0 and html_to_text(detail.content or ""):
+        arcname = _submission_arcname(
+            user, f"{user.number}-{user.name}-{assignment_name}.docx", used_names
+        )
+        _step(services, "text_answer", sid=user.number, file=arcname)
+        zf.writestr(arcname, _text_answer_docx_bytes(detail.content or ""))
+        n += 1
+    return n
+
+
 def _download_all_into_zip(services: ImportServices, client, db: Session, batch_id: int,
                            classroom_id: int, exam_id: int, users: list, entries: list,
-                           zip_tmp: Path) -> int:
+                           zip_tmp: Path, assignment_name: str) -> int:
     """逐生逐附件流式下载进 zip（临时名；成功后由调用方原子 rename，中途死线程不留半包）。
 
     - 进度按学生粒度推进：处理前写 {phase: importing, imported: i, detail: 学生名}，
       完成后 imported+1、detail 清空（前端轮询可见「正在导入谁」）；
     - 未提交（无提交时间）/无学号的学生跳过——缺交由 roster × zip 的名单并差体现；
-    - 每生逐题 correction 取 filelist，附件可能多份，全部进 zip（串行 + 每请求 0.3s）。
-    返回写入的附件数。
+    - 每生逐题 correction：附件全下载；无附件而答卷文本非空 → 纯文字 docx 兜底（P-036）；
+      两者都空 → 该题不入 zip（真缺交）。
+    返回写入的条目数（附件 + 纯文字 docx）。
     """
     pids_by_user: dict[int, list[int]] = {}
     for u, pid in entries:
@@ -300,15 +357,9 @@ def _download_all_into_zip(services: ImportServices, client, db: Session, batch_
                     detail = services.correction(
                         client, classroom_id, exam_id, user_id=user.user_id, problem_id=pid
                     )
-                    for att in detail.attachments:
-                        if not att.fileUrl:
-                            continue
-                        arcname = _submission_arcname(user, att, used_names)
-                        _step(services, "download", sid=user.number, file=arcname)
-                        with zf.open(arcname, "w") as out:
-                            for chunk in services.download(client, att.fileUrl):
-                                out.write(chunk)
-                        file_count += 1
+                    file_count += _write_submission_files(
+                        services, client, zf, user, detail, assignment_name, used_names
+                    )
             # 未提交/无学号的学生跳过下载，但计数照常推进（缺交由名单并差体现）
 
             _write_progress(db, batch_id, {
@@ -330,10 +381,15 @@ def _atomic_replace(tmp: Path, final: Path) -> None:
 # ======================================================================
 
 def _exam_title(services: ImportServices, client, classroom_id: int, exam_id: int) -> str:
-    """teach_log 里找 type=5 的该考试标题；找不到给降级名（防接口形状变化卡死导入）。"""
+    """teach_log 里找 type=5 的该考试标题；找不到给降级名（防接口形状变化卡死导入）。
+
+    匹配键 = courseware_id == exam_id（P-032 真链路实测：各接口 exam_id 即
+    courseware_id，活动 id 是另一序列——用 act.id 匹配真数据必落空，批次名
+    回退「考试{id}」，即 P-036 要修的表象）；act.id == exam_id 保留作旧数据兜底。
+    """
     try:
         for act in services.teach_log(client, classroom_id):
-            if act.type == 5 and act.id == exam_id:
+            if act.type == 5 and exam_id in (act.courseware_id, act.id):
                 return act.title or f"考试{exam_id}"
     except AppError as exc:
         if exc.code == "yuketang_session_expired":
@@ -359,8 +415,8 @@ def _rel_upload_path(batch_id: int, filename: str) -> str:
     return f"uploads/{batch_id}/{filename}"
 
 
-def _run_import(batch_id: int, classroom_id: int, exam_id: int, client_db, db: Session,
-                client_factory: Callable, services: ImportServices) -> None:
+def _run_import(batch_id: int, classroom_id: int, exam_id: int, exam_title: str,
+                client_db, db: Session, client_factory: Callable, services: ImportServices) -> None:
     """导入主流程（线程内）：三材料生成 → 写回 → parse → pending。"""
     batch = db.get(Batch, batch_id)
     if batch is None:
@@ -394,7 +450,7 @@ def _run_import(batch_id: int, classroom_id: int, exam_id: int, client_db, db: S
         try:
             file_count = _download_all_into_zip(
                 services, client, db, batch_id, classroom_id, exam_id,
-                users, entries, zip_tmp,
+                users, entries, zip_tmp, exam_title,
             )
             _atomic_replace(zip_tmp, zip_final)
         finally:
@@ -442,14 +498,15 @@ def _run_import(batch_id: int, classroom_id: int, exam_id: int, client_db, db: S
     )
 
 
-def _import_thread_target(batch_id: int, classroom_id: int, exam_id: int,
+def _import_thread_target(batch_id: int, classroom_id: int, exam_id: int, exam_title: str,
                           session_factory: sessionmaker, client_factory: Callable,
                           services: ImportServices) -> None:
     """线程包装（grading_runner._thread_target 同款）：独立 Session、异常兜底、finally 清理。"""
     client_db = session_factory()  # 客户端专用会话：last_ok_at 刷新提交不掺和材料写事务
     db = session_factory()          # 材料写回 + parse 用会话
     try:
-        _run_import(batch_id, classroom_id, exam_id, client_db, db, client_factory, services)
+        _run_import(batch_id, classroom_id, exam_id, exam_title,
+                    client_db, db, client_factory, services)
     except Exception as exc:  # noqa: BLE001  批次级失败（P-021：失败可解释 + 可重试）
         try:
             db.rollback()
@@ -537,7 +594,7 @@ def start_import(
 
     thread = threading.Thread(
         target=_import_thread_target,
-        args=(batch_id, classroom_id, exam_id,
+        args=(batch_id, classroom_id, exam_id, title,
               session_factory or SessionLocal, factory, services),
         name=f"yuketang-import-{batch_id}",
         daemon=True,  # 主进程退出即终止：库里 running 批次由 recover_interrupted 收口
