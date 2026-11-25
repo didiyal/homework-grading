@@ -8,6 +8,9 @@ import { themeConfig } from './theme'
 import App from './App'
 import HomePage from './pages/HomePage'
 import YuketangPage from './pages/YuketangPage'
+import ExamListPage from './pages/yuketang/ExamListPage'
+import ExamDetailPage from './pages/yuketang/ExamDetailPage'
+import ImportProgressPage from './pages/yuketang/ImportProgressPage'
 import BatchListPage from './pages/BatchListPage'
 import UploadPage from './pages/UploadPage'
 import ContractPage from './pages/ContractPage'
@@ -29,6 +32,9 @@ import StatsPage from './pages/StatsPage'
  * （2026-11-18 连续上传竞态修补），地址保持 /batches/new/upload，key 不变、
  * 组件不重挂载，AntD Upload 在途状态不被掐断；门闩 navigate 进
  * /batches/{id}/contract 时才换地址重挂载（此时上传已全部完成，无害）。
+ * v0.2.0 分页（2026-11-25）：/yuketang/* 三条子路由不在 /batches 前缀内，
+ * key=pathname——班级/考试/导入批次参数变化必换 pathname，重挂载语义与批次页一致
+ * （导入重试换新 batch_id 即整体重挂载，进度视图零残留）。
  */
 function RoutedPage({ Component }: { Component: ComponentType }) {
   const { pathname } = useLocation()
@@ -42,7 +48,8 @@ function RoutedPage({ Component }: { Component: ComponentType }) {
  * 路由树（react-router-dom v7 createBrowserRouter）：
  * App = ProLayout 壳；六页全量挂载（frontend-design.md §4 映射表）；
  * v0.2.0：index 改封面分流页 HomePage，批次列表挪 /batches（老书签 /batches/:id/*
- * 五页路径全保留不 404）；新增 /yuketang 雨课堂链路页。
+ * 五页路径全保留不 404）；新增 /yuketang 雨课堂链路页 + 其三条分页子路由
+ * （考试列表/考试详情/导入进度，2026-11-25 用户批注「类似雨课堂一样进入新的页面」）。
  * :id 页面包 RoutedPage（id 变化强制重挂载，见上注释）。
  */
 const router = createBrowserRouter([
@@ -58,6 +65,18 @@ const router = createBrowserRouter([
       { path: 'batches/:id/results', element: <RoutedPage Component={ResultsPage} /> },
       { path: 'batches/:id/stats', element: <RoutedPage Component={StatsPage} /> },
       { path: 'yuketang', element: <RoutedPage Component={YuketangPage} /> },
+      {
+        path: 'yuketang/classroom/:classroom_id',
+        element: <RoutedPage Component={ExamListPage} />,
+      },
+      {
+        path: 'yuketang/classroom/:classroom_id/exam/:exam_id',
+        element: <RoutedPage Component={ExamDetailPage} />,
+      },
+      {
+        path: 'yuketang/import/:batch_id',
+        element: <RoutedPage Component={ImportProgressPage} />,
+      },
     ],
   },
 ])
