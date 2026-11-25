@@ -84,7 +84,7 @@ export default function ExamListPage() {
   /** 点行或「详情」→ 考试详情独立页（exam 行经 state 携带，省一次列表现查） */
   const openExam = (exam: YuketangExam) => {
     if (classroomId === null) return
-    navigate(`/yuketang/classroom/${classroomId}/exam/${exam.id}`, { state: { exam } })
+    navigate(`/yuketang/classroom/${classroomId}/exam/${exam.courseware_id ?? exam.id}`, { state: { exam } })
   }
 
   const examColumns: ColumnsType<YuketangExam> = [

@@ -77,7 +77,7 @@ export default function ExamDetailPage() {
 
   const stateExam = (location.state as ExamRouteState | null)?.exam ?? null
   const [exam, setExam] = useState<YuketangExam | null>(
-    stateExam && stateExam.id === examId ? stateExam : null,
+    stateExam && stateExam.courseware_id === examId ? stateExam : null,
   )
 
   const [detail, setDetail] = useState<YuketangExamDetail | null>(null)
@@ -111,7 +111,7 @@ export default function ExamDetailPage() {
     getYuketangExams(classroomId)
       .then((exams) => {
         if (!alive) return
-        setExam(exams.find((item) => item.id === examId) ?? null)
+        setExam(exams.find((item) => item.courseware_id === examId) ?? null)
       })
       .catch(() => {
         /* 考试行拿不到就保持 null：基本信息列显示 '-' */
