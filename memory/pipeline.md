@@ -4,5 +4,6 @@
 
 | id | 任务 | owner | 状态 | 产出落点 | 备注 |
 |---|---|---|---|---|---|
-| P-019 | v0.1.1 Step 14：全量重批批次 26 + 76 份锚点实测反填 + 打 tag `v0.1.1` | ZCode 亲做 | ✅ 收官 | tag `v0.1.1`→050cef2 已推；锚点已由批次 27 反填 | 2026-11-24 完成 |
-| P-032 | v0.2.0 卡 1：雨课堂集成层 `app/integrations/yuketang/`（D 方案探查→auth 扫码中转/client/api 六端点）+ yuketang_sessions 迁移 + sessions/classes/exams 端点 | agent 实施 | 进行中 | 依据已批实施计划（探查接触点版）+ task-breakdown Step 1+2 | 验收=pytest 262+新增全绿 + 迁移临时库演练 + D 方案探查记录；真扫码实测留验收阶段（用户配合） |
+| P-019 | v0.1.1 Step 14：打 tag v0.1.1（✅ 2026-11-24 已收官） | — | — | — | 已迁 archive |
+| P-037 | v0.2.0 卡 4 收尾：批次 31 契约→批改→结果全流程（实跑待用户定，真 LLM 约 20 分钟）+ CHANGELOG/memory/发布收口（tag v0.2.0 + 上云+公网鉴权另议） | ZCode 亲做 | 待命 | 批次 31 + docs | 批改不急（用户 2026-11-25 定） |
+| P-038 | 任务书提交 + 开题报告（academic/，材料已备） | ZCode+agent | 待命 | academic/ | 毕设流程线 |
