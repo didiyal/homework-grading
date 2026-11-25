@@ -108,3 +108,28 @@ batches.yuketang_exam_id（新列 Int 可空；唯一性约束 (classroom_id, ex
    D 备选，日后需要轻量化部署时再验证 POST body 契约与验证码绕行。
 4. auth.py 实现不变（浏览器中转）；登录成功判定双保险（URL 离开登录页 ∨ 登录态 Cookie 特征名）
    维持。
+
+### 真数据实测修正（2026-11-25）
+
+用户真扫码后业务接口全部 `yuketang_session_expired`——PM 在雨课堂登录态浏览器做**隔离 fetch 实测**
+（只读），修正鉴权契约：业务接口 = **Authorization JWT + Cookie 双要素**，缺一即 401：
+
+| 实测组合 | 结果 |
+|---|---|
+| 仅 cookie（无 Authorization 头） | `401 errcode 401002` |
+| 仅 `Authorization` 头（credentials omit） | `401 errcode 401002` |
+| `Authorization` 头 + cookie | `200 errcode 0` 返回真实数据 |
+
+- token 形态：**裸 JWT**（`eyJ0eXAiOiJK...`，283 字符，**无 Bearer 前缀**），存于登录页
+  `localStorage['Authorization']`；同源另有 `localStorage['UserID']`（雨课堂 user_id）、
+  `localStorage['Auth']`（36 字符）、`localStorage['x-client']='web'`。
+- **auth.py 抓取改 bundle**：登录成功后在登录成功页面上 `page.evaluate` 只读抓取上述
+  localStorage 键（取不到的键留空），与 `context.cookies()` 全量组成**凭证 bundle**
+  `{"v": 1, "cookies": [...], "auth_header": "<裸 JWT 原样>", "user_id": ..., "auth_key": ..., "x_client": "..."}`
+  整体 Fernet 加密进既有 `cookie_encrypted` 列（**列名与迁移不动**，只改内容形状；
+  wx_user_id 从 bundle.user_id 回填）。
+- **client.py 双带**：解密 bundle → httpx 请求头 `Authorization: <裸 JWT 原样，无 Bearer>` +
+  Cookie 注入双带；bundle 旧形状（无 auth_header）→ 视为失效走 `yuketang_session_expired`
+  （向后兼容：老会话直接提示重扫）。last_ok_at 逻辑不动。
+- 回归锚：respx 拦截断言请求头 `Authorization == <假 JWT>` **且** cookies 在（双要素缺一不可）；
+  旧形状 bundle → 过期码用例。

@@ -1,10 +1,14 @@
 """雨课堂会话客户端（v0.2.0 Step 2）。
 
-- 从 yuketang_sessions 读密文 → auth.decrypt_cookies 解密 → httpx.Client
-  （同域 base_url + Cookie 注入）→ ``get_json`` 统一 GET（调用间固定 0.3s
-  小间隔，串行、无重试风暴——对雨课堂的最小足迹，v0.2.0 architecture §1）；
+- 从 yuketang_sessions 读密文 → auth.decrypt_cookies 解密出**凭证 bundle**
+  （v1：cookies + auth_header 裸 JWT 等）→ httpx.Client（同域 base_url +
+  ``Authorization: <裸 JWT>`` 请求头 + Cookie 注入**双要素**，缺一 401——
+  真数据实测 2026-11-25，errcode 401002）→ ``get_json`` 统一 GET（调用间
+  固定 0.3s 小间隔，串行、无重试风暴——对雨课堂的最小足迹）；
 - 统一失效检测：HTTP 401 / 重定向到登录页 / errcode 登录态类错误 →
   ``AppError("yuketang_session_expired", ..., 401)``；
+- bundle 旧形状（裸 cookie 数组 / 缺 auth_header）→ 视为失效走同一过期码
+  （向后兼容：老会话直接提示重扫）；
 - 无会话行 → ``AppError("yuketang_not_connected", ..., 400)`` 提示先连接；
 - 日志脱敏：cookie/session/token 类键值过 ``CookieRedactFilter`` 后才出日志。
 """
@@ -87,13 +91,15 @@ def install_cookie_redact_filter() -> None:
 
 
 class YuketangClient:
-    """同域 Cookie GET 客户端：一个实例对应一次会话生命周期。
+    """同域双要素 GET 客户端：一个实例对应一次会话生命周期。
 
+    双要素（真数据实测 2026-11-25）：``Authorization`` 请求头（bundle 里裸 JWT，
+    无 Bearer 前缀）+ Cookie 注入，缺一即 401 errcode 401002。
     用完即弃（with 或直接丢给 GC）；每次请求间隔 0.3s（模块常量，测试可清零）。
     """
 
     def __init__(self, db) -> None:
-        """从库行解密 cookie 构建客户端；无行 → 400 yuketang_not_connected。"""
+        """从库行解密凭证 bundle 构建客户端；无行 → 400 yuketang_not_connected。"""
         from app.models import YuketangSession
 
         row = db.query(YuketangSession).first()
@@ -102,13 +108,24 @@ class YuketangClient:
                 "yuketang_not_connected", "尚未连接雨课堂，请先扫码连接", status_code=400
             )
 
-        cookies = decrypt_cookies(row.cookie_encrypted)
+        bundle = decrypt_cookies(row.cookie_encrypted)
         self._session_row_id = row.id
         self._last_ok_at = row.last_ok_at
         self._db = db  # 构造时的请求级会话：last_ok_at 去抖刷新复用它，避免另开引擎
 
+        # 双要素之 Authorization：旧形状 bundle（无 auth_header/为空）→ 视为失效
+        # 提示重扫（向后兼容：老会话与抓取不完整都不再走「仅 Cookie」通道）
+        auth_header = bundle.get("auth_header") or ""
+        if not auth_header:
+            raise AppError(
+                "yuketang_session_expired",
+                "雨课堂凭证缺少 Authorization（旧版会话或抓取不完整），请重新扫码连接",
+                status_code=401,
+            )
+        self._auth_header = auth_header
+
         jar = httpx.Cookies()
-        for c in cookies:
+        for c in bundle.get("cookies") or []:
             name = c.get("name")
             value = c.get("value")
             if not name or value is None:
@@ -122,6 +139,7 @@ class YuketangClient:
 
         self._http = httpx.Client(
             base_url=BASE_URL,
+            headers={"Authorization": auth_header},  # 裸 JWT 原样，无 Bearer 前缀
             cookies=jar,
             timeout=REQUEST_TIMEOUT_SECONDS,
             follow_redirects=False,  # 重定向显式暴露给失效检测，不自动跟随

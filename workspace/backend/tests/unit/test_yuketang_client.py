@@ -4,10 +4,13 @@
 覆盖：
 - 无会话行 → yuketang_not_connected 400；
 - 正常 GET：Cookie 注入断言 + get_json/get_data 包络提取；
+- 双要素回归锚（2026-11-25 真数据实测）：请求同时带 Authorization（裸 JWT）
+  与 cookies，缺一即 401 errcode 401002；
 - HTTP 401 → yuketang_session_expired 401；
 - 重定向到登录页 → 过期 401；重定向到非登录 → request_failed 502；
 - errcode 登录态类业务错误 → 过期 401；
 - 库行密钥不符（解密失败）→ 过期 401；
+- 旧形状 bundle（裸 cookie 数组 / 缺 auth_header / auth_header 空串）→ 过期 401；
 - 网络异常 / 非法 JSON → request_failed 502；
 - CookieRedactFilter 日志脱敏。
 """
@@ -25,7 +28,12 @@ from app.integrations.yuketang.client import (
     CookieRedactFilter,
     YuketangClient,
 )
-from tests.unit.ykt_common import make_session_row, patch_fixed_key, zero_request_interval
+from tests.unit.ykt_common import (
+    FAKE_YKT_JWT,
+    make_session_row,
+    patch_fixed_key,
+    zero_request_interval,
+)
 
 COURSES_PAYLOAD = {"errcode": 0, "data": {"list": [{"id": 900001, "name": "测试课程A", "classrooms": []}]}}
 
@@ -59,6 +67,23 @@ def test_get_json_and_cookie_injection(connected_db):
     sent = route.calls.last.request
     assert sent.headers["cookie"].startswith("session_id=fake-session-value")
     assert "identity=1" in str(sent.url)
+
+
+@respx.mock
+def test_dual_factor_authorization_header_and_cookies(connected_db):
+    """双要素回归锚（2026-11-25 实测）：请求必须同时带 Authorization 与 cookies。
+
+    Authorization = bundle 里的裸 JWT（无 Bearer 前缀），实测缺任一要素
+    雨课堂都回 401 errcode 401002。
+    """
+    route = respx.get(f"{BASE_URL}/v2/api/web/courses/list").mock(
+        return_value=httpx.Response(200, json=COURSES_PAYLOAD)
+    )
+    with YuketangClient(connected_db) as client:
+        client.get_json("/v2/api/web/courses/list", identity=1)
+    sent = route.calls.last.request
+    assert sent.headers["authorization"] == FAKE_YKT_JWT  # 裸 JWT 原样，无 Bearer
+    assert sent.headers["cookie"].startswith("session_id=fake-session-value")
 
 
 @respx.mock
@@ -136,6 +161,45 @@ def test_row_with_foreign_key_is_expired(db, monkeypatch):
     row = make_session_row(db)
     row.cookie_encrypted = "definitely-not-valid-ciphertext"
     db.commit()
+    with pytest.raises(AppError) as ei:
+        YuketangClient(db)
+    assert ei.value.code == "yuketang_session_expired"
+    assert ei.value.status_code == 401
+
+
+def test_legacy_cookie_list_session_is_expired(db, monkeypatch):
+    """旧版形状（裸 cookie 数组，无 auth_header）→ 过期 401 提示重扫（向后兼容）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db, bundle=[
+        {"name": "session_id", "value": "legacy-value",
+         "domain": ".yuketang.cn", "path": "/"},
+    ])
+    with pytest.raises(AppError) as ei:
+        YuketangClient(db)
+    assert ei.value.code == "yuketang_session_expired"
+    assert ei.value.status_code == 401
+
+
+def test_bundle_without_auth_header_is_expired(db, monkeypatch):
+    """bundle 缺 auth_header 键（dict 旧形状）→ 过期 401（decrypt 层拒绝）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db, bundle={"v": 1, "cookies": []})
+    with pytest.raises(AppError) as ei:
+        YuketangClient(db)
+    assert ei.value.code == "yuketang_session_expired"
+    assert ei.value.status_code == 401
+
+
+def test_bundle_with_empty_auth_header_is_expired(db, monkeypatch):
+    """bundle auth_header 为空串（抓取不完整）→ 过期 401（client 层兜底）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db, bundle={
+        "v": 1, "cookies": [
+            {"name": "session_id", "value": "fake-session-value",
+             "domain": ".yuketang.cn", "path": "/"},
+        ],
+        "auth_header": "", "user_id": "", "auth_key": "", "x_client": "",
+    })
     with pytest.raises(AppError) as ei:
         YuketangClient(db)
     assert ei.value.code == "yuketang_session_expired"

@@ -4,13 +4,17 @@
 - 后台 daemon 线程起同步 Playwright 无头 Chromium（**独立临时 user-data-dir**，
   绝不碰系统浏览器 profile）→ 打开官方登录页 → 截二维码元素图（base64 png）
   → 轮询登录跳转（URL 离开登录页 / 出现登录态 Cookie = 成功）→
-  ``context.cookies()`` 抓全量（含 httpOnly）→ Fernet 加密存库 → 浏览器销毁。
+  ``context.cookies()`` 抓全量（含 httpOnly）→ 登录成功页面上抓 localStorage
+  鉴权要素（Authorization 裸 JWT 等，真数据实测 2026-11-25）→ 组成**凭证
+  bundle**（v1：cookies + auth_header + user_id + auth_key + x_client）→
+  整体 Fernet 加密存库（既有 cookie_encrypted 列，列名/迁移不动）→ 浏览器销毁。
 - 状态机：disconnected → connecting(携带 qr_image) → connected / failed(原因)。
 - Fernet 加解密 helper：key 来自 settings.ykt_cookie_key；空则临时密钥 +
   logger.warning（重启需重连，.env.example 已注明）。
 
-红线：只读（扫码登录本身之外零请求）、明文 cookie 零落盘零日志；
-D 方案验证记录见 v0.2.0 architecture.md 末尾补记。
+红线：只读（扫码登录本身之外零请求）、明文 cookie/JWT 零落盘零日志；
+D 方案验证记录见 v0.2.0 architecture.md 末尾补记（含 2026-11-25 真数据实测修正：
+鉴权 = Authorization JWT + Cookie 双要素，缺一 401 errcode 401002）。
 """
 from __future__ import annotations
 
@@ -54,6 +58,13 @@ _QR_SELECTORS = (
 _SESSION_COOKIE_HINTS = ("session_id", "csrftoken")
 
 
+# 凭证 bundle 存储版本（v0.2.0 真数据实测修正：Authorization JWT + Cookie 双要素）
+BUNDLE_VERSION = 1
+
+# bundle 的必备键（decrypt_cookies 以 auth_header 存在性区分新 bundle 与旧形状）
+_BUNDLE_AUTH_HEADER_KEY = "auth_header"
+
+
 # ======================================================================
 # Fernet 加解密 helper（key 来自 settings；空 → 临时密钥 + warning）
 # ======================================================================
@@ -92,14 +103,37 @@ def _get_fernet():
         return _EPHEMERAL_FERNET
 
 
-def encrypt_cookies(cookies: list[dict]) -> str:
-    """全量 cookie（playwright 格式 dict 列表）→ JSON → Fernet 密文（utf-8 str）。"""
-    plaintext = json.dumps(cookies, ensure_ascii=False)
+def build_bundle(cookies: list[dict], auth_info: dict) -> dict:
+    """凭证 bundle（v1）：全量 cookie 数组 + localStorage 鉴权要素。
+
+    auth_info 来自 _capture_auth_bundle；auth_header = 裸 JWT（无 Bearer 前缀，
+    实测契约），取不到的键留空串。
+    """
+    return {
+        "v": BUNDLE_VERSION,
+        "cookies": cookies,
+        "auth_header": auth_info.get("auth_header") or "",
+        "user_id": auth_info.get("user_id") or "",
+        "auth_key": auth_info.get("auth_key") or "",
+        "x_client": auth_info.get("x_client") or "",
+    }
+
+
+def encrypt_cookies(payload) -> str:
+    """凭证 payload（v1 bundle dict）→ JSON → Fernet 密文（utf-8 str）。
+
+    函数名沿用旧版（cookie_encrypted 列名不动）；v0.2.0 起内容形状为 bundle。
+    """
+    plaintext = json.dumps(payload, ensure_ascii=False)
     return _get_fernet().encrypt(plaintext.encode()).decode()
 
 
-def decrypt_cookies(token: str) -> list[dict]:
-    """库中密文 → cookie dict 列表。密钥不符/密文损坏 → 401 过期码（需重扫）。"""
+def decrypt_cookies(token: str) -> dict:
+    """库中密文 → 凭证 bundle（v1 dict）。
+
+    密钥不符/密文损坏 → 401 过期码（需重扫）；解出旧形状（裸 cookie 数组）
+    或缺 auth_header 的 dict（旧版会话）→ 同样按过期处理（提示重扫）。
+    """
     from cryptography.fernet import InvalidToken
 
     try:
@@ -111,9 +145,13 @@ def decrypt_cookies(token: str) -> list[dict]:
             "雨课堂凭证解密失败（加密密钥已更换或服务重启），请重新扫码连接",
             status_code=401,
         ) from exc
-    if not isinstance(data, list):
+    if not isinstance(data, dict) or not isinstance(
+        data.get(_BUNDLE_AUTH_HEADER_KEY), str
+    ):
         raise AppError(
-            "yuketang_session_expired", "雨课堂凭证格式异常，请重新扫码连接", status_code=401
+            "yuketang_session_expired",
+            "雨课堂凭证为旧版格式（仅 Cookie，无 Authorization），请重新扫码连接",
+            status_code=401,
         )
     return data
 
@@ -147,18 +185,26 @@ def _reset_state() -> None:
         )
 
 
-def _store_session(db, cookie_encrypted: str) -> None:
-    """把密文落库（单行语义：有行则覆盖）。worker 线程自己开短事务。"""
+def _store_session(db, cookie_encrypted: str, wx_user_id: int | None = None) -> None:
+    """把密文落库（单行语义：有行则覆盖）。worker 线程自己开短事务。
+
+    wx_user_id 从 bundle.user_id 回填：新行直接写入；已有行若已有值则保持
+    （现逻辑不覆盖），为 None 才补。
+    """
     from app.models import YuketangSession
 
     now = datetime.now()
     row = db.query(YuketangSession).first()
     if row is None:
-        row = YuketangSession(cookie_encrypted=cookie_encrypted, connected_at=now)
+        row = YuketangSession(
+            cookie_encrypted=cookie_encrypted, wx_user_id=wx_user_id, connected_at=now
+        )
         db.add(row)
     else:
         row.cookie_encrypted = cookie_encrypted
         row.connected_at = now
+        if wx_user_id and row.wx_user_id is None:
+            row.wx_user_id = wx_user_id
     row.last_ok_at = now
     db.commit()
 
@@ -262,8 +308,48 @@ def _capture_qr(page) -> str | None:
     return None
 
 
+# localStorage 鉴权要素抓取（只读 evaluate，真数据实测 2026-11-25）：
+# Authorization=裸 JWT / UserID=雨课堂 user_id / Auth=36 位 key / x-client='web'
+_AUTH_LOCALSTORAGE_JS = (
+    "() => ({"
+    "auth: localStorage.getItem('Authorization'),"
+    "user_id: localStorage.getItem('UserID'),"
+    "auth_key: localStorage.getItem('Auth'),"
+    "x_client: localStorage.getItem('x-client')"
+    "})"
+)
+
+
+def _capture_auth_bundle(page) -> dict:
+    """登录成功页面上抓 localStorage 鉴权要素（取不到的键留空串）。
+
+    只读 evaluate，不触发任何请求；页面跳转中等异常收敛为全空（由调用方重试）。
+    """
+    try:
+        raw = page.evaluate(_AUTH_LOCALSTORAGE_JS)
+    except Exception:  # noqa: BLE001  evaluate 失败（SPA 跳转中）→ 全空
+        raw = None
+    raw = raw or {}
+    return {
+        "auth_header": raw.get("auth") or "",
+        "user_id": raw.get("user_id") or "",
+        "auth_key": raw.get("auth_key") or "",
+        "x_client": raw.get("x_client") or "",
+    }
+
+
+def _parse_user_id(value) -> int | None:
+    """bundle.user_id → int（localStorage 为字符串；解析失败返回 None）。"""
+    if value in (None, ""):
+        return None
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
 def _connect_worker() -> None:
-    """扫码中转主流程（daemon 线程）：临时 profile 无头浏览器 → 二维码 → 抓 cookie。
+    """扫码中转主流程（daemon 线程）：临时 profile 无头浏览器 → 二维码 → 抓凭证 bundle。
 
     独立临时 user-data-dir（launch_persistent_context）：绝不碰系统浏览器 profile；
     任何异常都收敛为 failed 状态 + 原因，浏览器与临时目录必定销毁。
@@ -298,10 +384,12 @@ def _connect_worker() -> None:
 
         deadline = time.time() + LOGIN_TIMEOUT_SECONDS
         cookies: list[dict] = []
+        auth_info: dict = {}
         while time.time() < deadline:
             # 主判定：URL 离开登录页 = 登录成功
             if _is_logged_in_url(page.url):
                 cookies = ctx.cookies()
+                auth_info = _capture_auth_bundle(page)
                 break
             if not qr_image:
                 qr_image = _capture_qr(page)
@@ -314,6 +402,7 @@ def _connect_worker() -> None:
             except Exception:  # noqa: BLE001
                 cookies = []
             if cookies and _has_session_cookie(cookies):
+                auth_info = _capture_auth_bundle(page)
                 break
 
         if not cookies:
@@ -323,14 +412,26 @@ def _connect_worker() -> None:
             )
             return
 
-        token = encrypt_cookies(cookies)
+        # Authorization 可能比登录跳转晚一拍（SPA 异步写 localStorage）：
+        # 短暂重试抓取；仍取不到则留空入库（client 会按过期提示重扫，不阻塞连接）
+        for _ in range(5):
+            if auth_info.get("auth_header"):
+                break
+            page.wait_for_timeout(500)
+            auth_info = _capture_auth_bundle(page)
+
+        bundle = build_bundle(cookies, auth_info)
+        token = encrypt_cookies(bundle)
         with SessionLocal() as db:
-            _store_session(db, token)
+            _store_session(db, token, wx_user_id=_parse_user_id(bundle.get("user_id")))
         _set_state(
             state="connected", qr_image=None, failed_reason=None,
             connected_at=datetime.now(),
         )
-        logger.info("雨课堂扫码连接成功（cookie 已加密入库，共 %d 条）", len(cookies))
+        logger.info(
+            "雨课堂扫码连接成功（凭证 bundle 已加密入库：cookie %d 条，Authorization %s）",
+            len(cookies), "已抓取" if bundle.get("auth_header") else "未取到",
+        )
     except Exception as exc:  # noqa: BLE001  worker 内任何异常收敛为 failed
         logger.exception("雨课堂扫码中转失败：%s", type(exc).__name__)
         _set_state(state="failed", failed_reason=str(exc)[:300])

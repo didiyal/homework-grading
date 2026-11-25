@@ -252,9 +252,10 @@ class BatchStat(Base):
 class YuketangSession(Base):
     """雨课堂扫码会话：单行语义 = 当前连接（v0.2.0 Step 1）。
 
-    cookie 全量（含 httpOnly）以 Fernet 密文落库（key=settings.ykt_cookie_key，
+    凭证 bundle（v1：全量 cookie 含 httpOnly + Authorization 裸 JWT +
+    user_id/auth_key/x_client）以 Fernet 密文落库（key=settings.ykt_cookie_key，
     空=每次启动临时密钥重启需重连）；明文只存在于扫码中转浏览器内存，
-    接口响应与日志零回传（v0.2.0 architecture §2/§5）。
+    接口响应与日志零回传（v0.2.0 architecture §2/§5/§7 真数据实测修正）。
     """
 
     __tablename__ = "yuketang_sessions"
@@ -262,7 +263,7 @@ class YuketangSession(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     cookie_encrypted: Mapped[str] = mapped_column(
-        Text, nullable=False, comment="雨课堂全量 Cookie 的 Fernet 密文（JSON 数组）"
+        Text, nullable=False, comment="雨课堂凭证 bundle JSON（cookies+Authorization 等）的 Fernet 密文"
     )
     wx_user_id: Mapped[int | None] = mapped_column(
         Integer, comment="雨课堂 user_id（可空：扫码后未回查时为 None）"
