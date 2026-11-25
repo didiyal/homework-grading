@@ -53,9 +53,16 @@ _QR_SELECTORS = (
     "canvas",
 )
 
-# 登录态判定用的 Cookie 名（出现任一即视为已登录；主判定仍是 URL 离开登录页。
-# xtbz 是雨课堂无条件下发的平台标记，不能作登录判据）
-_SESSION_COOKIE_HINTS = ("session_id", "csrftoken")
+# 登录态判定用的 Cookie 名（出现任一即视为已登录；主判定仍是 URL 离开登录页）。
+# CDP 取证 2026-11-25（PM 登录态浏览器 Network.getAllCookies，只读）：
+# - 真·登录态 cookie 名 = "sessionid"（无下划线，httpOnly，domain=
+#   changjiang.yuketang.cn，persistent）；旧名单里的 "session_id"（带下划线）
+#   根本不存在，_has_session_cookie 对 cookie 名做分隔符容错兼容该历史拼写；
+# - "csrftoken" 是 Django 无条件下发（登录页一加载就有；未登录页 cookie =
+#   {csrftoken, login_type, xtbz, platform_type, django_language}），绝不能作
+#   登录判据——它曾让二维码刚出现就误判「已连接」（v0.2.0 误报 bug 根因）；
+# - xtbz 同为无条件下发的平台标记，同样不能作判据。
+_SESSION_COOKIE_HINTS = ("sessionid",)
 
 
 # 凭证 bundle 存储版本（v0.2.0 真数据实测修正：Authorization JWT + Cookie 双要素）
@@ -289,9 +296,18 @@ def _is_logged_in_url(url: str) -> bool:
 
 
 def _has_session_cookie(cookies: list[dict]) -> bool:
-    """辅助判定：抓到的 cookie 里出现登录态特征名（探查报告 §0：会话=同域 Cookie）。"""
-    names = {c.get("name", "").lower() for c in cookies}
-    return any(hint in names for hint in _SESSION_COOKIE_HINTS)
+    """辅助判定：抓到的 cookie 里出现登录态特征名（探查报告 §0：会话=同域 Cookie）。
+
+    cookie 名比对做分隔符容错（去下划线/连字符再比）：判据是真实存在的
+    "sessionid"；历史名单拼写 "session_id"（带下划线，实测不存在）归一化后
+    同样命中。未登录 cookie 集（csrftoken/login_type/xtbz/platform_type/
+    django_language）归一化后无一命中，不引入误报。
+    """
+    normalized = {
+        c.get("name", "").lower().replace("_", "").replace("-", "")
+        for c in cookies
+    }
+    return any(hint in normalized for hint in _SESSION_COOKIE_HINTS)
 
 
 def _capture_qr(page) -> str | None:
@@ -348,6 +364,40 @@ def _parse_user_id(value) -> int | None:
         return None
 
 
+def _finalize_login(
+    db, cookies: list[dict], auth_info: dict, via_aux_cookie: bool
+) -> dict | None:
+    """登录命中后的收尾：组 bundle 加密入库 + 置 connected，返回 bundle。
+
+    JWT 缺失（重试后仍无 auth_header）时两个命中分支语义不同
+    （2026-11-25 误报修复）：
+    - 辅助判定分支（via_aux_cookie=True，仅凭 sessionid 出现判定登录）：
+      localStorage 始终抓不到 Authorization ⇒ 页面异常（SPA 未写 JWT），此时
+      静默入库空 JWT 会造出「没扫码却显示已连接」的假连接 → 置 failed（原因
+      透出、可重试）且**不写库**，返回 None。
+    - 主判定分支（URL 已离开登录页）：官方跳转本身已证实登录成功，JWT 缺失
+      属 SPA 异步迟到 → 留空入库（现状保持），由 client 过期提示兜底重扫。
+    辅助判定分支重试后抓到 JWT 的正常路径同样走入库。
+    """
+    if via_aux_cookie and not auth_info.get("auth_header"):
+        logger.warning(
+            "雨课堂登录态 Cookie 已出现但未抓到 Authorization（页面异常），本次连接不入库"
+        )
+        _set_state(
+            state="failed",
+            failed_reason="登录态已确认但未抓到 Authorization（页面异常），请重试连接",
+        )
+        return None
+    bundle = build_bundle(cookies, auth_info)
+    token = encrypt_cookies(bundle)
+    _store_session(db, token, wx_user_id=_parse_user_id(bundle.get("user_id")))
+    _set_state(
+        state="connected", qr_image=None, failed_reason=None,
+        connected_at=datetime.now(),
+    )
+    return bundle
+
+
 def _connect_worker() -> None:
     """扫码中转主流程（daemon 线程）：临时 profile 无头浏览器 → 二维码 → 抓凭证 bundle。
 
@@ -385,9 +435,12 @@ def _connect_worker() -> None:
         deadline = time.time() + LOGIN_TIMEOUT_SECONDS
         cookies: list[dict] = []
         auth_info: dict = {}
+        logged_in = False       # 是否出现过任一成功信号（两分支共用，超时判据）
+        via_aux_cookie = False  # 是否由辅助判定（sessionid 出现）命中成功
         while time.time() < deadline:
             # 主判定：URL 离开登录页 = 登录成功
             if _is_logged_in_url(page.url):
+                logged_in = True
                 cookies = ctx.cookies()
                 auth_info = _capture_auth_bundle(page)
                 break
@@ -402,10 +455,15 @@ def _connect_worker() -> None:
             except Exception:  # noqa: BLE001
                 cookies = []
             if cookies and _has_session_cookie(cookies):
+                logged_in = True
+                via_aux_cookie = True
                 auth_info = _capture_auth_bundle(page)
                 break
 
-        if not cookies:
+        if not logged_in:
+            # 超时判据必须是「从未出现成功信号」而非 cookies 是否非空：未登录页
+            # 也有 csrftoken 等无条件下发 cookie，每轮轮询都能取到非空 cookies，
+            # 拿它判超时会把「扫码超时」漏成「留空入库假连接」（误报 bug 延迟形态）。
             _set_state(
                 state="failed",
                 failed_reason=f"扫码超时（{LOGIN_TIMEOUT_SECONDS} 秒内未检测到登录）",
@@ -413,21 +471,20 @@ def _connect_worker() -> None:
             return
 
         # Authorization 可能比登录跳转晚一拍（SPA 异步写 localStorage）：
-        # 短暂重试抓取；仍取不到则留空入库（client 会按过期提示重扫，不阻塞连接）
+        # 短暂重试抓取（两分支共用）；重试后是否够格入库由 _finalize_login
+        # 按命中分支裁决——辅助判定分支 JWT 仍缺 → failed 不写库，
+        # 主判定分支 JWT 仍缺 → 留空入库（差异见 _finalize_login docstring）。
         for _ in range(5):
             if auth_info.get("auth_header"):
                 break
             page.wait_for_timeout(500)
             auth_info = _capture_auth_bundle(page)
 
-        bundle = build_bundle(cookies, auth_info)
-        token = encrypt_cookies(bundle)
         with SessionLocal() as db:
-            _store_session(db, token, wx_user_id=_parse_user_id(bundle.get("user_id")))
-        _set_state(
-            state="connected", qr_image=None, failed_reason=None,
-            connected_at=datetime.now(),
-        )
+            bundle = _finalize_login(db, cookies, auth_info, via_aux_cookie)
+        if bundle is None:
+            # 辅助判定命中但 JWT 缺失：已置 failed，不入库（不静默造假连接）
+            return
         logger.info(
             "雨课堂扫码连接成功（凭证 bundle 已加密入库：cookie %d 条，Authorization %s）",
             len(cookies), "已抓取" if bundle.get("auth_header") else "未取到",

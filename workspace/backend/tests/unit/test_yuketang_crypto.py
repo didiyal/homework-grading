@@ -18,7 +18,12 @@ import pytest
 
 from app.errors import AppError
 from app.integrations.yuketang import auth
-from tests.unit.ykt_common import FAKE_YKT_JWT, TEST_YKT_KEY, patch_fixed_key
+from tests.unit.ykt_common import (
+    FAKE_AUTH_KEY,
+    FAKE_YKT_JWT,
+    TEST_YKT_KEY,
+    patch_fixed_key,
+)
 
 
 def _fake_bundle() -> dict:
@@ -196,3 +201,109 @@ def test_store_session_backfills_wx_user_id(db):
     auth._store_session(db, "cipher-3")
     row = db.query(YuketangSession).first()
     assert row.wx_user_id == 970001
+
+
+# ======================================================================
+# 2026-11-25 误报修复回归（PM 真数据 CDP 取证）：登录态 Cookie 判据收严
+# + JWT 缺失两分支语义（辅助判定 → failed 不写库 / 主判定 → 留空入库）
+# ======================================================================
+
+def test_prelogin_cookie_set_does_not_signal_login():
+    """回归锚：未登录页 cookie 集 = {csrftoken, login_type, xtbz, platform_type,
+    django_language}（CDP 取证 2026-11-25），不得误判已登录。
+
+    防「二维码刚出现就已连接」：csrftoken 是 Django 无条件下发（登录页一加载
+    就有），曾被当登录判据导致 _capture_auth_bundle 抓到全空 localStorage。
+    """
+    prelogin = [
+        {"name": "csrftoken", "value": "x"},
+        {"name": "login_type", "value": "WECHAT"},
+        {"name": "xtbz", "value": "yk"},
+        {"name": "platform_type", "value": "web"},
+        {"name": "django_language", "value": "zh-cn"},
+    ]
+    assert not auth._has_session_cookie(prelogin)
+
+
+def test_real_sessionid_signals_login():
+    """真登录态 cookie = sessionid（无下划线、httpOnly，CDP 取证 2026-11-25）。"""
+    assert auth._has_session_cookie([{"name": "sessionid", "value": "x"}])
+    # 分隔符容错：历史名单拼写 "session_id"（带下划线，实测不存在）归一化后
+    # 命中同一判据——既有断言（session_id → True）语义由容错承接
+    assert auth._has_session_cookie([{"name": "session_id", "value": "x"}])
+
+
+def test_aux_cookie_hit_without_auth_header_fails_without_store(db, monkeypatch):
+    """辅助判定命中（sessionid 出现）但重试后仍无 auth_header → failed 且不写库。
+
+    防「假已连接」：静默入库空 JWT 会让前端显示已连接但所有请求 401
+    （errcode 401002）；失败原因透出、可重试。
+    """
+    patch_fixed_key(monkeypatch)
+    auth._reset_state()
+    stored: list = []
+    monkeypatch.setattr(auth, "_store_session", lambda *a, **k: stored.append(1))
+    try:
+        bundle = auth._finalize_login(
+            db,
+            cookies=[{"name": "sessionid", "value": "x"}],
+            auth_info={"auth_header": "", "user_id": "", "auth_key": "", "x_client": ""},
+            via_aux_cookie=True,
+        )
+        assert bundle is None
+        snap = dict(auth._AUTH_STATE)
+        assert snap["state"] == "failed"
+        assert "登录态已确认" in snap["failed_reason"]
+        assert stored == []  # monkeypatch 断言：未写库
+    finally:
+        auth._reset_state()
+
+
+def test_aux_cookie_hit_with_auth_header_stores_and_connects(db, monkeypatch):
+    """辅助判定命中且抓到 JWT → 正常入库 + connected（修复不影响正常路径）。"""
+    patch_fixed_key(monkeypatch)
+    auth._reset_state()
+    try:
+        bundle = auth._finalize_login(
+            db,
+            cookies=[{"name": "sessionid", "value": "x"}],
+            auth_info={"auth_header": FAKE_YKT_JWT, "user_id": "970001",
+                       "auth_key": FAKE_AUTH_KEY, "x_client": "web"},
+            via_aux_cookie=True,
+        )
+        assert bundle is not None and bundle["auth_header"] == FAKE_YKT_JWT
+        from app.models import YuketangSession
+
+        row = db.query(YuketangSession).first()
+        assert row is not None
+        assert auth.decrypt_cookies(row.cookie_encrypted)["auth_header"] == FAKE_YKT_JWT
+        assert row.wx_user_id == 970001
+        assert dict(auth._AUTH_STATE)["state"] == "connected"
+    finally:
+        auth._reset_state()
+
+
+def test_main_url_branch_missing_jwt_still_stores_empty(db, monkeypatch):
+    """主判定分支（URL 已离开登录页）JWT 缺失：重试后留空入库（现状保持）。
+
+    该分支官方跳转已证实登录，JWT 迟到属 SPA 异步；留空由 client 过期提示
+    兜底重扫——与辅助判定分支（failed 不写库）的差异见 _finalize_login。
+    """
+    patch_fixed_key(monkeypatch)
+    auth._reset_state()
+    try:
+        bundle = auth._finalize_login(
+            db,
+            cookies=[{"name": "sessionid", "value": "x"}],
+            auth_info={"auth_header": "", "user_id": "", "auth_key": "", "x_client": ""},
+            via_aux_cookie=False,
+        )
+        assert bundle is not None and bundle["auth_header"] == ""
+        from app.models import YuketangSession
+
+        row = db.query(YuketangSession).first()
+        assert row is not None
+        assert auth.decrypt_cookies(row.cookie_encrypted)["auth_header"] == ""
+        assert dict(auth._AUTH_STATE)["state"] == "connected"
+    finally:
+        auth._reset_state()
