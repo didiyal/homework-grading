@@ -67,6 +67,21 @@ def test_session_restart_sync_connected(client, db, monkeypatch):
     assert "qr_image" not in body
 
 
+def test_session_failed_qr_flow_yields_to_db_row(client, db, monkeypatch):
+    """2026-11-25 真数据实测：库有有效会话行 + 内存 failed（误点的扫码流程
+    超时）→ 快照必须以库为准报 connected（过程态不得压过有效会话）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    auth._set_state(
+        state="failed", failed_reason="扫码超时（180 秒内未检测到登录）",
+        connected_at=None, wx_user_id=None,
+    )
+    body = client.get("/api/yuketang/session").json()
+    assert body["state"] == "connected"
+    assert body["failed_reason"] is None
+    assert body["connected_at"] is not None
+
+
 def test_connect_then_conflicts(client, db, monkeypatch):
     """connect 全流程（fake worker）：connecting 态 → 409 → 完成 → 409。"""
     patch_fixed_key(monkeypatch)

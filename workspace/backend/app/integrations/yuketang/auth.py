@@ -219,8 +219,14 @@ def _store_session(db, cookie_encrypted: str, wx_user_id: int | None = None) -> 
 def get_state_snapshot(db) -> dict:
     """GET /session 的状态快照（**零凭证字段回传**）。
 
-    内存态与库行双源合一：库有行而内存 disconnected（服务重启场景）→ 视为已连接；
-    wx_user_id 当前无回查链路，恒为库行值（None 可空）。
+    **库行是「已连接」的权威真源**（2026-11-25 真数据实测修正）：库有行 →
+    一律视为 connected（内存 failed/disconnected 只是扫码流程的过程态，
+    过程态不得压过有效会话——实测案例：注入/早前会话有效，用户误点的
+    扫码流程超时把内存打成 failed，页面误显「请重新连接」）；
+    内存 connecting（二维码流程进行中）仅在**库无行**时展示——
+    connect 门已保证「库有行 → 409 already_connected」，故 connecting + 有行
+    属罕见竞态，以库为准自愈。库无行时内存 connected 拉回 disconnected（断开后残留）。
+    wx_user_id 恒为库行值（None 可空）。
     """
     from app.models import YuketangSession
 
@@ -228,8 +234,8 @@ def get_state_snapshot(db) -> dict:
     with _STATE_LOCK:
         snap = dict(_AUTH_STATE)
     if row is not None:
-        if snap["state"] == "disconnected":
-            snap["state"] = "connected"
+        snap["state"] = "connected"
+        snap["failed_reason"] = None
         snap["connected_at"] = row.connected_at
         snap["wx_user_id"] = row.wx_user_id
     else:
