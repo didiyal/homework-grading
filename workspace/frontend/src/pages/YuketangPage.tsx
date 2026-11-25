@@ -1,9 +1,9 @@
 /**
- * 雨课堂链路页（v0.2.0 delta FR-V020-02~06，architecture §3；单页三段 + 导入第四态）：
+ * 长江雨课堂链路页（v0.2.0 delta FR-V020-02~06，architecture §3；单页三段 + 导入第四态）：
  * 1. 连接段：GET /session 快照分态——未连接（连接按钮）/ connecting（二维码轮询）/
  *    connected（连接时间 + 断开）/ failed（原因 + 重试）。轮询照 ProgressPage 模板走
  *    usePolling（shouldContinue=connecting、onError 停表，卸载清理在 hook 内）。
- * 2. 班级段：GET /classes 课程卡片 → 班级行两级（班级名/学期/人数；视觉模仿雨课堂
+ * 2. 班级段：GET /classes 课程卡片 → 班级行两级（班级名/学期/人数；视觉模仿长江雨课堂
  *    教师端 familiar 形态；选中描边色走 theme token，不散落色值）。
  * 3. 考试段：选中班级 GET exams → 试卷列表（名称/发布/截止/完成与未完成/满分）；
  *    点行开抽屉看详情（GET exam，严格只读：题目列表 + 提交统计）→「批改」。
@@ -82,7 +82,7 @@ function htmlToText(html: string | null | undefined): string {
     .join('\n')
 }
 
-/** 时间展示：可解析的日期串格式化，其余原样透出（雨课堂字段格式不假设） */
+/** 时间展示：可解析的日期串格式化，其余原样透出（长江雨课堂字段格式不假设） */
 function fmtDateTime(value: string | null | undefined): string {
   if (!value) return '-'
   const d = dayjs(value)
@@ -178,7 +178,7 @@ function ImportProgressView({
     phase === 'parsing' ? 100 : phase === 'importing' && total > 0 ? Math.round((imported / total) * 100) : 0
 
   return (
-    <PageContainer header={{ title: '雨课堂导入进度', onBack: onBack }}>
+    <PageContainer header={{ title: '长江雨课堂导入进度', onBack: onBack }}>
       <ProCard headerBordered>
         <div style={{ display: 'flex', alignItems: 'center', gap: 48, flexWrap: 'wrap' }}>
           <Progress
@@ -347,7 +347,7 @@ export default function YuketangPage() {
     loadExams(room.id)
   }
 
-  /** 连接雨课堂（POST connect → 置 connecting 占位 → 轮询取二维码等状态翻转） */
+  /** 连接长江雨课堂（POST connect → 置 connecting 占位 → 轮询取二维码等状态翻转） */
   const handleConnect = () => {
     setConnecting(true)
     setSessionError(null)
@@ -373,7 +373,7 @@ export default function YuketangPage() {
           isApiErrorCode(err, ErrorCode.yuketangConnecting)
         ) {
           // 409 冲突门：其实已连接/连接中 → 拉快照校正界面，不打断流程
-          message.warning(errText(err, '雨课堂已在连接中，已为你校正状态'))
+          message.warning(errText(err, '长江雨课堂已在连接中，已为你校正状态'))
           startSessionPolling()
         } else {
           message.error(errText(err, '发起连接失败'))
@@ -382,11 +382,11 @@ export default function YuketangPage() {
       .finally(() => setConnecting(false))
   }
 
-  /** 断开连接（DELETE，二次确认；依赖雨课堂的班级/考试段随之清空） */
+  /** 断开连接（DELETE，二次确认；依赖长江雨课堂的班级/考试段随之清空） */
   const handleDisconnect = () => {
     modal.confirm({
-      title: '断开雨课堂连接？',
-      content: '将清除已保存的登录凭证，后续雨课堂导入需重新扫码连接。',
+      title: '断开长江雨课堂连接？',
+      content: '将清除已保存的登录凭证，后续长江雨课堂导入需重新扫码连接。',
       okText: '断开连接',
       okButtonProps: { danger: true },
       cancelText: '取消',
@@ -469,12 +469,12 @@ export default function YuketangPage() {
     }
   }
 
-  /** 抽屉「批改」：确认后 POST import（导入前对雨课堂全程只读，AC-V020-04） */
+  /** 抽屉「批改」：确认后 POST import（导入前对长江雨课堂全程只读，AC-V020-04） */
   const handleGrade = () => {
     if (!detailExam || !selectedClassroom) return
     const title = detailExam.title ?? `考试${detailExam.id}`
     modal.confirm({
-      title: '发起雨课堂导入？',
+      title: '发起长江雨课堂导入？',
       content: `将为「${title}」自动生成三材料并创建批次：逐生下载提交附件，耗时与人数相关；导入完成后进入契约配置页。`,
       okText: '开始导入',
       cancelText: '取消',
@@ -548,10 +548,10 @@ export default function YuketangPage() {
   }
 
   return (
-    <PageContainer header={{ title: '雨课堂导入' }}>
+    <PageContainer header={{ title: '长江雨课堂导入' }}>
       {/* —— 连接段 —— */}
       <ProCard
-        title="雨课堂连接"
+        title="长江雨课堂连接"
         headerBordered
         style={{ marginBottom: 16 }}
         extra={
@@ -587,7 +587,7 @@ export default function YuketangPage() {
                 width={220}
                 src={`data:image/png;base64,${session.qr_image}`}
                 preview={false}
-                alt="雨课堂登录二维码"
+                alt="长江雨课堂登录二维码"
               />
             ) : (
               <div style={{ padding: 40 }}>
@@ -595,7 +595,7 @@ export default function YuketangPage() {
               </div>
             )}
             <Typography.Paragraph style={{ marginTop: 12, marginBottom: 4 }}>
-              请使用微信或雨课堂 APP 扫码并确认登录
+              请使用微信或雨课堂 APP 扫码并确认登录（长江雨课堂 · 三峡大学）
             </Typography.Paragraph>
             <Typography.Text type="secondary">
               扫码成功后自动进入下一步（每 {DEFAULT_POLL_INTERVAL_MS / 1000} 秒自动刷新连接状态）
@@ -617,7 +617,7 @@ export default function YuketangPage() {
           <Alert
             type="error"
             showIcon
-            message="雨课堂连接失败"
+            message="长江雨课堂连接失败"
             description={session.failed_reason || '未知原因'}
             action={
               <Button size="small" type="primary" loading={connecting} onClick={handleConnect}>
@@ -626,20 +626,20 @@ export default function YuketangPage() {
             }
           />
         ) : (
-          <Empty description="尚未连接雨课堂">
+          <Empty description="尚未连接长江雨课堂">
             <Button
               type="primary"
               icon={<QrcodeOutlined />}
               loading={connecting}
               onClick={handleConnect}
             >
-              连接雨课堂
+              连接长江雨课堂
             </Button>
           </Empty>
         )}
       </ProCard>
 
-      {/* —— 班级段（已连接才显示；课程卡片 → 班级行，视觉模仿雨课堂教师端） —— */}
+      {/* —— 班级段（已连接才显示；课程卡片 → 班级行，视觉模仿长江雨课堂教师端） —— */}
       {session?.state === 'connected' ? (
         <ProCard
           title="选择班级"
@@ -679,7 +679,7 @@ export default function YuketangPage() {
           ) : courses === null ? (
             <Empty description="暂无课程数据" />
           ) : courses.length === 0 ? (
-            <Empty description="雨课堂账号下暂无教师课程" />
+            <Empty description="长江雨课堂账号下暂无教师课程" />
           ) : (
             <Row gutter={[16, 16]}>
               {courses.map((course) => (
@@ -877,7 +877,7 @@ export default function YuketangPage() {
             </Space>
 
             <Typography.Paragraph type="secondary" style={{ marginTop: 16 }}>
-              详情为只读展示；点「批改」之前系统对雨课堂零数据改动（全程只读）。
+              详情为只读展示；点「批改」之前系统对长江雨课堂零数据改动（全程只读）。
             </Typography.Paragraph>
           </>
         ) : null}
