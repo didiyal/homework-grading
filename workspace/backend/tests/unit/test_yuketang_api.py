@@ -61,6 +61,26 @@ def test_teach_log_returns_raw_activities(fake):
     assert params["actype"] == -1
 
 
+def test_teach_log_int_timestamps_coerced(fake):
+    """真数据实测回归锚（2026-11-25）：logs/teach 真接口的 create_time/deadline
+    是毫秒时间戳 int（fixtures 造的是字符串）——校验器必须两种都吃，否则
+    真数据点班级列表直接 500（首轮实测踩中）。"""
+    fake.routes["/v2/api/web/logs/teach/910001"] = {"activities": [{
+        "type": 5, "id": 920001, "courseware_id": 920001,
+        "title": "软件工程实验一(样例)",
+        "create_time": 1794992643000, "deadline": 1794993000000,
+        "finished": 73, "unfinished": 7, "total_score": 100,
+        "problem_count": 1, "is_single_paper": True,
+    }], "has_more": False}
+    acts = api.teach_log(fake, 910001)
+    assert len(acts) == 1
+    a = acts[0]
+    assert isinstance(a.create_time, str) and a.create_time != ""
+    assert isinstance(a.deadline, str) and a.deadline != ""
+    # 本地时间格式（YYYY-MM-DD HH:MM）
+    assert len(a.create_time) == 16 and a.create_time[4] == "-" and a.create_time[10] == " "
+
+
 def test_subj_problem_list(fake):
     problems = api.subj_problem_list(fake, 910001, 920001)
     assert len(problems) == 1

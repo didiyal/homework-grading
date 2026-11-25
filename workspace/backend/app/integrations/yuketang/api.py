@@ -3,20 +3,15 @@
 接口事实全部以探查报告 docs/development/v0.2.0/yuketang-api-recon.md 的
 实测结构为准；fixtures 脱敏样例即按该结构构造（tests/fixtures/yuketang/）。
 
-六端点与探查报告章节对应：
-- courses_list      §① GET /v2/api/web/courses/list?identity=1（含 classrooms 树）
-- teach_log         §② GET /v2/api/web/logs/teach/{classroom_id}?actype=-1（调方过滤 type=5）
-- subj_problem_list §③ GET /v/exam/stats/subj_problem_list
-- subj_user_list    §④ GET /v/exam/stats/subj_user_list（page/page_size 循环全量）
-- correction        §⑤ GET /v/exam/correction（单生详情 + 附件 filelist）
-- page_students     §④' GET /api/open/classroom/member/page-students（全班名单，缺交基准）
-
-另有两个详情聚合辅助（探查报告未实测、结构宽松透传，真数据 E2E 时对照）：
-- stats_basic / stats_user：papersummary 页的统计摘要数据源。
+**真数据实测的类型漂移修正（2026-11-25）**：logs/teach 的 create_time/deadline
+实际是毫秒时间戳（int），而 get_export_activities 的同名字段是字符串——
+Activity 用 `_ms_or_str` 校验器两种都吃（int → 本地时间字符串），防真数据 500。
 """
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from app.integrations.yuketang.client import YuketangClient
 
@@ -25,6 +20,13 @@ _MAX_PAGES = 200
 
 # 全量名单的单页大小（探查实测：80 人一页拉完）
 PAGE_SIZE_USERS = 100
+
+
+def _ms_or_str(v):
+    """毫秒时间戳（int/float）→ 本地时间字符串；字符串原样透传。"""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return datetime.fromtimestamp(v / 1000).strftime("%Y-%m-%d %H:%M")
+    return v
 
 
 # ======================================================================
@@ -64,6 +66,10 @@ class Activity(_IgnoreExtra):
     is_single_paper: bool | int | None = None
     deadline: str | None = None
     limit: int | None = None
+
+    # 真数据实测（2026-11-25）：teach_log 的时间是毫秒时间戳 int；fixtures 造的是
+    # 字符串（export_activities 形态）——校验器两种都吃，int 转本地时间字符串。
+    _ms = field_validator("create_time", "deadline", mode="before")(_ms_or_str)
 
 
 class ProblemContent(_IgnoreExtra):
