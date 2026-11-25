@@ -6,6 +6,8 @@ import zhCN from 'antd/locale/zh_CN'
 import { createBrowserRouter, RouterProvider, useLocation } from 'react-router-dom'
 import { themeConfig } from './theme'
 import App from './App'
+import HomePage from './pages/HomePage'
+import YuketangPage from './pages/YuketangPage'
 import BatchListPage from './pages/BatchListPage'
 import UploadPage from './pages/UploadPage'
 import ContractPage from './pages/ContractPage'
@@ -39,6 +41,8 @@ function RoutedPage({ Component }: { Component: ComponentType }) {
 /**
  * 路由树（react-router-dom v7 createBrowserRouter）：
  * App = ProLayout 壳；六页全量挂载（frontend-design.md §4 映射表）；
+ * v0.2.0：index 改封面分流页 HomePage，批次列表挪 /batches（老书签 /batches/:id/*
+ * 五页路径全保留不 404）；新增 /yuketang 雨课堂链路页。
  * :id 页面包 RoutedPage（id 变化强制重挂载，见上注释）。
  */
 const router = createBrowserRouter([
@@ -46,12 +50,14 @@ const router = createBrowserRouter([
     path: '/',
     element: <App />,
     children: [
-      { index: true, element: <BatchListPage /> },
+      { index: true, element: <HomePage /> },
+      { path: 'batches', element: <RoutedPage Component={BatchListPage} /> },
       { path: 'batches/:id/upload', element: <RoutedPage Component={UploadPage} /> },
       { path: 'batches/:id/contract', element: <RoutedPage Component={ContractPage} /> },
       { path: 'batches/:id/progress', element: <RoutedPage Component={ProgressPage} /> },
       { path: 'batches/:id/results', element: <RoutedPage Component={ResultsPage} /> },
       { path: 'batches/:id/stats', element: <RoutedPage Component={StatsPage} /> },
+      { path: 'yuketang', element: <RoutedPage Component={YuketangPage} /> },
     ],
   },
 ])

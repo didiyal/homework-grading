@@ -231,3 +231,109 @@ export interface ApiErrorBody {
   code: string
   message: string
 }
+
+// ======================================================================
+// 雨课堂链路（v0.2.0；形状按 backend app/routers/yuketang.py + 集成层模型核对）
+// ======================================================================
+
+/** 雨课堂连接状态机（auth.get_state_snapshot 四态） */
+export type YuketangSessionState = 'disconnected' | 'connecting' | 'connected' | 'failed'
+
+/** 连接状态快照：GET /api/yuketang/session（零凭证字段回传） */
+export interface YuketangSession {
+  ok: true
+  state: YuketangSessionState
+  /** connecting 态才有：官方登录页二维码 base64 png（中转浏览器尚未截到时为 null/缺省） */
+  qr_image?: string | null
+  connected_at: string | null
+  wx_user_id: number | null
+  failed_reason: string | null
+}
+
+/** POST /api/yuketang/connect 响应（发起扫码中转） */
+export interface YuketangConnectResult {
+  ok: true
+  state: YuketangSessionState
+}
+
+/** 班级行（GET /api/yuketang/classes 的 courses[].classrooms[] 元素） */
+export interface YuketangClassroom {
+  id: number
+  name: string
+  /** 雨课堂学期码（如 202601） */
+  term: number | null
+  students_count: number | null
+  course_id: number | null
+}
+
+/** 课程行（GET /api/yuketang/classes 的 courses[] 元素，含班级树） */
+export interface YuketangCourse {
+  id: number
+  name: string
+  classrooms: YuketangClassroom[]
+}
+
+/** 试卷行（GET /api/yuketang/classes/{id}/exams 的 exams[] 元素，teach_log type=5 过滤） */
+export interface YuketangExam {
+  id: number
+  courseware_id: number | null
+  title: string | null
+  create_time: string | null
+  finished: number | null
+  unfinished: number | null
+  total_score: number | null
+  problem_count: number | null
+  is_single_paper: boolean | number | null
+  /** 截止时间（未设置为空字符串 ''） */
+  deadline: string | null
+}
+
+/** 主观题行（GET /api/yuketang/exams/{id} 的 problems[] 元素） */
+export interface YuketangProblem {
+  index: number
+  ai_corrected_count: number | null
+  ai_can_correct_count: number | null
+  content: {
+    ProblemID: number
+    Type: string | null
+    /** 考题 HTML（展示前由前端转纯文本，不直接渲染 HTML） */
+    Body: string | null
+  }
+}
+
+/** 考试详情聚合：GET /api/yuketang/exams/{exam_id}?classroom_id=（只读） */
+export interface YuketangExamDetail {
+  ok: true
+  exam_id: number
+  classroom_id: number
+  problems: YuketangProblem[]
+  /** stats 摘要（结构未实测，宽松透传；后端取数失败时为 {error, message}） */
+  stats_basic: Record<string, unknown>
+  stats_user: Record<string, unknown>
+}
+
+/** 导入发起响应：POST /api/yuketang/import（body {classroom_id, exam_id} → {batch_id}） */
+export interface YuketangImportStart {
+  ok: true
+  batch_id: number
+  status: BatchStatus | string
+}
+
+/**
+ * 导入进度轮询：GET /api/yuketang/import/{batch_id}/progress。
+ * importing/parsing 阶段回 phase/imported/total/detail；parse 完成转既有
+ * done/total/current_sid/failures 形态；error 为批次级失败原因。
+ */
+export interface YuketangImportProgress {
+  ok: true
+  status: BatchStatus | string
+  phase: string | null
+  imported: number
+  total: number
+  /** 当前正在下载的学生姓名（importing 阶段） */
+  detail: string | null
+  done: number
+  current_sid: string | null
+  failures: ProgressFailure[]
+  error?: string | null
+}

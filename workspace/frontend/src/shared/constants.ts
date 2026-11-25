@@ -11,6 +11,17 @@ export const ErrorCode = {
   scoreOutOfRange: 'score_out_of_range',
   invalidBatchName: 'invalid_batch_name',
   materialsMissing: 'materials_missing',
+  // —— 雨课堂链路（v0.2.0；全集按 routers/yuketang.py + auth/client/importer 各 raise 点核对）——
+  yuketangSessionExpired: 'yuketang_session_expired',
+  yuketangNotConnected: 'yuketang_not_connected',
+  yuketangConnecting: 'yuketang_connecting',
+  yuketangAlreadyConnected: 'yuketang_already_connected',
+  yuketangImportExists: 'yuketang_import_exists',
+  yuketangImportRunning: 'yuketang_import_running',
+  yuketangDownloadFailed: 'yuketang_download_failed',
+  yuketangRosterEmpty: 'yuketang_roster_empty',
+  yuketangNoProblems: 'yuketang_no_problems',
+  yuketangRequestFailed: 'yuketang_request_failed',
 } as const
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode]

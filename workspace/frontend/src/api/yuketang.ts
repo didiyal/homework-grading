@@ -1,0 +1,69 @@
+/**
+ * 雨课堂端点层（v0.2.0）：每个后端端点一个强类型函数（batches.ts 同约定）。
+ * 页面禁止手拼 `/api/...` 字符串；URL 与响应解包只在本文件出现。
+ */
+import { del, get, post } from './client'
+import type {
+  YuketangConnectResult,
+  YuketangCourse,
+  YuketangExam,
+  YuketangExamDetail,
+  YuketangImportProgress,
+  YuketangImportStart,
+  YuketangSession,
+} from './types'
+
+/** GET /api/yuketang/session：连接状态快照（零凭证字段回传） */
+export function getYuketangSession(): Promise<YuketangSession> {
+  return get<YuketangSession>('/api/yuketang/session')
+}
+
+/** POST /api/yuketang/connect：发起扫码中转（已连 409 already_connected / 连接中 409 connecting） */
+export function connectYuketang(): Promise<YuketangConnectResult> {
+  return post<YuketangConnectResult>('/api/yuketang/connect')
+}
+
+/** DELETE /api/yuketang/session：断开连接（清凭证 + 复位状态机） */
+export function disconnectYuketang(): Promise<void> {
+  return del<{ ok: true; state: string }>('/api/yuketang/session').then(() => undefined)
+}
+
+/** GET /api/yuketang/classes：课程班级树（identity=1 教师视角） */
+export async function getYuketangClasses(): Promise<YuketangCourse[]> {
+  const data = await get<{ ok: true; courses: YuketangCourse[] }>('/api/yuketang/classes')
+  return data.courses
+}
+
+/** GET /api/yuketang/classes/{classroom_id}/exams：班级下试卷清单（teach_log type=5 过滤） */
+export async function getYuketangExams(classroomId: number): Promise<YuketangExam[]> {
+  const data = await get<{ ok: true; classroom_id: number; exams: YuketangExam[] }>(
+    `/api/yuketang/classes/${classroomId}/exams`,
+  )
+  return data.exams
+}
+
+/** GET /api/yuketang/exams/{exam_id}?classroom_id=：考试详情聚合（只读 GET） */
+export function getYuketangExamDetail(
+  examId: number,
+  classroomId: number,
+): Promise<YuketangExamDetail> {
+  return get<YuketangExamDetail>(
+    `/api/yuketang/exams/${examId}?classroom_id=${encodeURIComponent(String(classroomId))}`,
+  )
+}
+
+/** POST /api/yuketang/import：发起雨课堂导入（防重复 409 / 限并发 409）→ {batch_id} */
+export function startYuketangImport(
+  classroomId: number,
+  examId: number,
+): Promise<YuketangImportStart> {
+  return post<YuketangImportStart>('/api/yuketang/import', {
+    classroom_id: classroomId,
+    exam_id: examId,
+  })
+}
+
+/** GET /api/yuketang/import/{batch_id}/progress：导入进度轮询 */
+export function getYuketangImportProgress(batchId: number): Promise<YuketangImportProgress> {
+  return get<YuketangImportProgress>(`/api/yuketang/import/${batchId}/progress`)
+}
