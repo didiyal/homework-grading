@@ -1,19 +1,24 @@
 /**
- * 长江雨课堂链路首页（v0.2.0 delta FR-V020-02~06，architecture §3）：
+ * 长江雨课堂链路首页（v0.2.0 分页重构 + P-039 全站 UI 大改改版）：
  * 2026-11-25 用户批注「选择班级是进入新的页面，类似雨课堂一样」→ 单页三段拆为
  * 独立路由分页：本页 = 连接 + 班级选择页；考试列表 / 考试详情 / 导入进度三页见
  * pages/yuketang/（路由注册见 main.tsx）。
- * 1. 连接段：GET /session 快照分态——未连接（连接按钮）/ connecting（二维码轮询）/
- *    failed（原因 + 重试）；已连接折叠为状态条（已连接 + 断开按钮），班级选择为主体。
- * 2. 班级段（已连接时的页面主体）：GET /classes 课程卡片 → 班级行两级（班级名/学期/
- *    人数；视觉模仿长江雨课堂教师端 familiar 形态）；点班级 → navigate
- *    /yuketang/classroom/{id} 进考试列表页（classroom 行经 route state 携带）。
+ * P-039 改版（对照 yuketang-style-spec.md §3）：
+ * 1. PageHeader「长江雨课堂导入」标题删除（顶栏统一标题）；已连接态页内不再有
+ *    「已连接（连接时间…）断开连接」状态横条——连接状态改在顶栏展示，断开入口在
+ *    顶栏连接态/头像下拉（App.tsx），本页不再持有断开按钮。
+ * 2. 未连接/connecting/failed 态：页内居中白卡保留原扫码连接流程（逻辑不变）。
+ * 3. 班级段一比一仿雨课堂工作台：按课程分组（课程名 16px 粗体组标题），组内班级
+ *    渐变横幅卡（紫/橙/蓝/青按序循环，theme.ts 单源；白字班级名 20px 粗体 + 底部行
+ *    「人数 N · 学期」，圆角 12px、高 142px，每行 3 张响应式降列），点整卡 →
+ *    navigate /yuketang/classroom/{id} 进考试列表页（classroom 行经 route state 携带）。
+ * 4. 连接成功/断开广播 yuketangEvents 会话事件（顶栏连接态同步）；并监听外部会话
+ *    事件重拉快照——顶栏断开时本页立即回落到连接卡，不残留班级列表。
  * 轮询照 ProgressPage 模板走 usePolling（shouldContinue=connecting、onError 停表，
  * 卸载清理在 hook 内）。错误统一 errText；会话失效（yuketang_session_expired）给
  * 「重新扫码连接」自救路径（AC-V020-02：失效提示重新连接而非报错栈）。
  */
 import { useCallback, useEffect, useState } from 'react'
-import type { CSSProperties } from 'react'
 import {
   Alert,
   App as AntdApp,
@@ -26,19 +31,10 @@ import {
   Skeleton,
   Space,
   Spin,
-  Tag,
   Typography,
   theme,
 } from 'antd'
-import { PageContainer, ProCard } from '@ant-design/pro-components'
-import {
-  CheckCircleFilled,
-  DisconnectOutlined,
-  QrcodeOutlined,
-  ReloadOutlined,
-  RightOutlined,
-} from '@ant-design/icons'
-import dayjs from 'dayjs'
+import { CalendarOutlined, QrcodeOutlined, ReloadOutlined, UserOutlined } from '@ant-design/icons'
 import { useNavigate } from 'react-router-dom'
 import {
   connectYuketang,
@@ -49,12 +45,110 @@ import {
 import { usePolling, DEFAULT_POLL_INTERVAL_MS } from '../hooks/usePolling'
 import { ErrorCode } from '../shared/constants'
 import { errText, isApiErrorCode } from '../shared/errorMessage'
+import { YUKETANG_SESSION_CHANGED, notifyYuketangSessionChanged } from '../shared/yuketangEvents'
+import {
+  YKT_CARD_GRADIENTS,
+  YKT_CARD_HEIGHT,
+  YKT_CARD_TEXT,
+  YKT_CARD_TEXT_SOFT,
+} from '../theme'
 import { needsReconnect } from './yuketang/utils'
 import type { YuketangClassroom, YuketangCourse, YuketangSession } from '../api/types'
 
+/** 班级卡渐变按序循环（紫/橙/蓝/青，跨课程连续计数；色值单源 theme.ts） */
+function assignGradients(courses: YuketangCourse[]): Map<number, string> {
+  const gradients = new Map<number, string>()
+  let index = 0
+  for (const course of courses) {
+    for (const room of course.classrooms) {
+      gradients.set(room.id, YKT_CARD_GRADIENTS[index % YKT_CARD_GRADIENTS.length])
+      index += 1
+    }
+  }
+  return gradients
+}
+
+/**
+ * 班级渐变横幅卡（雨课堂课程卡形态一比一）：白字班级名 20px 粗体 + 底部行
+ * 「人数 N · 学期」；圆角 12px、高 142px、无边框无阴影，整卡可点。
+ */
+function ClassroomCard({
+  room,
+  gradient,
+  onSelect,
+}: {
+  room: YuketangClassroom
+  gradient: string
+  onSelect: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onSelect}
+      style={{
+        width: '100%',
+        height: YKT_CARD_HEIGHT,
+        borderRadius: 12,
+        border: 'none',
+        background: gradient,
+        color: YKT_CARD_TEXT,
+        padding: '20px 24px',
+        cursor: 'pointer',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'stretch',
+        justifyContent: 'space-between',
+        textAlign: 'left',
+        transition: 'filter 0.2s',
+        overflow: 'hidden',
+      }}
+      onMouseEnter={(e) => {
+        e.currentTarget.style.filter = 'brightness(1.06)'
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.filter = ''
+      }}
+    >
+      <span
+        style={{
+          fontSize: 20,
+          fontWeight: 600,
+          lineHeight: 1.4,
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {room.name}
+      </span>
+      <span
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+          fontSize: 13,
+          color: YKT_CARD_TEXT_SOFT,
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <UserOutlined />
+          {room.students_count ?? 0}
+        </span>
+        <span>·</span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+          <CalendarOutlined />
+          学期 {room.term ?? '-'}
+        </span>
+      </span>
+    </button>
+  )
+}
+
 export default function YuketangPage() {
   const navigate = useNavigate()
-  const { message, modal } = AntdApp.useApp()
+  const { message } = AntdApp.useApp()
   const { token } = theme.useToken()
 
   // —— 连接段 ——
@@ -72,6 +166,7 @@ export default function YuketangPage() {
   /**
    * 连接状态轮询（照 ProgressPage 模板）：进页先拉一次快照（覆盖服务重启后
    * 仍连接 / 上次 connecting 进行中两种接管场景）；仅 connecting 挂表。
+   * 终态（connected/failed）广播会话事件，顶栏连接态随之同步。
    */
   const { start: startSessionPolling } = usePolling(getYuketangSession, {
     autoStartOnMount: true,
@@ -79,9 +174,23 @@ export default function YuketangPage() {
     onData: (s) => {
       setSessionError(null)
       setSession(s)
+      if (s.state !== 'connecting') notifyYuketangSessionChanged()
     },
     onError: (err) => setSessionError(errText(err, '连接状态获取失败')),
   })
+
+  /** 外部会话变化（顶栏断开等）：重拉快照，本页立即回落到连接卡，不残留班级列表 */
+  useEffect(() => {
+    const handler = () => {
+      getYuketangSession()
+        .then((s) => setSession(s))
+        .catch(() => {
+          /* 拉取失败保留当前态 */
+        })
+    }
+    window.addEventListener(YUKETANG_SESSION_CHANGED, handler)
+    return () => window.removeEventListener(YUKETANG_SESSION_CHANGED, handler)
+  }, [])
 
   const loadCourses = useCallback(() => {
     setCoursesLoading(true)
@@ -148,32 +257,6 @@ export default function YuketangPage() {
       .finally(() => setConnecting(false))
   }
 
-  /** 断开连接（DELETE，二次确认；依赖长江雨课堂的班级段随之清空） */
-  const handleDisconnect = () => {
-    modal.confirm({
-      title: '断开长江雨课堂连接？',
-      content: '将清除已保存的登录凭证，后续长江雨课堂导入需重新扫码连接。',
-      okText: '断开连接',
-      okButtonProps: { danger: true },
-      cancelText: '取消',
-      onOk: async () => {
-        try {
-          await disconnectYuketang()
-          setSession({
-            ok: true,
-            state: 'disconnected',
-            connected_at: null,
-            wx_user_id: null,
-            failed_reason: null,
-          })
-          message.success('已断开连接')
-        } catch (err) {
-          message.error(errText(err, '断开连接失败'))
-        }
-      },
-    })
-  }
-
   /** 会话失效自救：清旧凭证 → 重新发起扫码 → 接管轮询（AC-V020-02 明确提示路径） */
   const handleReconnect = () => {
     setReconnecting(true)
@@ -189,47 +272,82 @@ export default function YuketangPage() {
       .finally(() => setReconnecting(false))
   }
 
-  // 已连接态：连接段折叠为状态条（本页主体让位班级选择）
-  const connectedBarStyle: CSSProperties = {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-    flexWrap: 'wrap',
-    padding: '10px 16px',
-    border: `1px solid ${token.colorBorderSecondary}`,
-    borderRadius: token.borderRadiusLG,
-    background: token.colorBgContainer,
-    marginBottom: 16,
-  }
+  const gradients = courses !== null ? assignGradients(courses) : null
 
   return (
-    <PageContainer header={{ title: '长江雨课堂导入' }}>
-      {/* —— 连接段（已连接折叠为状态条；其余分态全卡展示） —— */}
+    <div style={{ padding: '24px 40px' }}>
+      {/* —— 已连接：班级段为页面主体（雨课堂工作台形态） —— */}
       {session?.state === 'connected' ? (
-        <div style={connectedBarStyle}>
-          <Space size={8} wrap>
-            <CheckCircleFilled style={{ color: token.colorSuccess }} />
-            <Typography.Text>
-              已连接
-              {session.connected_at
-                ? `（连接时间：${dayjs(session.connected_at).format('YYYY-MM-DD HH:mm:ss')}）`
-                : ''}
-            </Typography.Text>
-          </Space>
-          <Button danger size="small" icon={<DisconnectOutlined />} onClick={handleDisconnect}>
-            断开连接
-          </Button>
-        </div>
+        <>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 8 }}>
+            <Button icon={<ReloadOutlined />} onClick={loadCourses}>
+              刷新
+            </Button>
+          </div>
+          {coursesLoading ? (
+            <Skeleton active paragraph={{ rows: 3 }} />
+          ) : coursesError ? (
+            <Alert
+              type="error"
+              showIcon
+              message={coursesError}
+              action={
+                <Space>
+                  <Button size="small" onClick={loadCourses}>
+                    重试
+                  </Button>
+                  {coursesReconnect ? (
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={reconnecting}
+                      onClick={handleReconnect}
+                    >
+                      重新扫码连接
+                    </Button>
+                  ) : null}
+                </Space>
+              }
+            />
+          ) : courses === null ? (
+            <Empty description="暂无课程数据" />
+          ) : courses.length === 0 ? (
+            <Empty description="长江雨课堂账号下暂无教师课程" />
+          ) : (
+            courses.map((course) => (
+              <section key={course.id} style={{ marginBottom: 8 }}>
+                <div
+                  style={{
+                    fontSize: 16,
+                    fontWeight: 600,
+                    color: token.colorText,
+                    margin: '8px 0 16px',
+                  }}
+                >
+                  {course.name}
+                </div>
+                {course.classrooms.length === 0 ? (
+                  <Typography.Text type="secondary">该课程暂无班级</Typography.Text>
+                ) : (
+                  <Row gutter={[16, 16]}>
+                    {course.classrooms.map((room) => (
+                      <Col key={room.id} xs={24} md={12} lg={8}>
+                        <ClassroomCard
+                          room={room}
+                          gradient={gradients?.get(room.id) ?? YKT_CARD_GRADIENTS[0]}
+                          onSelect={() => handleSelectClassroom(room)}
+                        />
+                      </Col>
+                    ))}
+                  </Row>
+                )}
+              </section>
+            ))
+          )}
+        </>
       ) : (
-        <ProCard
-          title="长江雨课堂连接"
-          headerBordered
-          style={{ marginBottom: 16 }}
-          extra={
-            session?.state === 'connecting' ? <Tag color="processing">等待扫码确认</Tag> : undefined
-          }
-        >
+        /* —— 未连接/connecting/failed：页内居中白卡保留原扫码连接流程 —— */
+        <Card style={{ maxWidth: 520, margin: '48px auto' }} styles={{ body: { padding: 24 } }}>
           {sessionError ? (
             <Alert
               type="error"
@@ -293,93 +411,8 @@ export default function YuketangPage() {
               </Button>
             </Empty>
           )}
-        </ProCard>
+        </Card>
       )}
-
-      {/* —— 班级段（已连接时的页面主体；点班级进入独立考试列表页） —— */}
-      {session?.state === 'connected' ? (
-        <ProCard
-          title="选择班级"
-          headerBordered
-          extra={
-            <Button icon={<ReloadOutlined />} onClick={loadCourses}>
-              刷新
-            </Button>
-          }
-        >
-          {coursesLoading ? (
-            <Skeleton active paragraph={{ rows: 3 }} />
-          ) : coursesError ? (
-            <Alert
-              type="error"
-              showIcon
-              message={coursesError}
-              action={
-                <Space>
-                  <Button size="small" onClick={loadCourses}>
-                    重试
-                  </Button>
-                  {coursesReconnect ? (
-                    <Button
-                      size="small"
-                      type="primary"
-                      loading={reconnecting}
-                      onClick={handleReconnect}
-                    >
-                      重新扫码连接
-                    </Button>
-                  ) : null}
-                </Space>
-              }
-            />
-          ) : courses === null ? (
-            <Empty description="暂无课程数据" />
-          ) : courses.length === 0 ? (
-            <Empty description="长江雨课堂账号下暂无教师课程" />
-          ) : (
-            <Row gutter={[16, 16]}>
-              {courses.map((course) => (
-                <Col key={course.id} xs={24} md={12} lg={8}>
-                  <Card size="small" title={course.name} styles={{ body: { padding: 12 } }}>
-                    {course.classrooms.length === 0 ? (
-                      <Typography.Text type="secondary">该课程暂无班级</Typography.Text>
-                    ) : (
-                      <Space direction="vertical" size={8} style={{ display: 'flex' }}>
-                        {course.classrooms.map((room) => (
-                          <Card
-                            key={room.id}
-                            size="small"
-                            hoverable
-                            onClick={() => handleSelectClassroom(room)}
-                          >
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'space-between',
-                                gap: 8,
-                              }}
-                            >
-                              <div>
-                                <Typography.Text strong>{room.name}</Typography.Text>
-                                <br />
-                                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                                  学期 {room.term ?? '-'} · {room.students_count ?? 0} 名学生
-                                </Typography.Text>
-                              </div>
-                              <RightOutlined style={{ color: token.colorTextQuaternary }} />
-                            </div>
-                          </Card>
-                        ))}
-                      </Space>
-                    )}
-                  </Card>
-                </Col>
-              ))}
-            </Row>
-          )}
-        </ProCard>
-      ) : null}
-    </PageContainer>
+    </div>
   )
 }

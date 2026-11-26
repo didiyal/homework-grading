@@ -46,7 +46,7 @@ function RoutedPage({ Component }: { Component: ComponentType }) {
 
 /**
  * 路由树（react-router-dom v7 createBrowserRouter）：
- * App = ProLayout 壳；六页全量挂载（frontend-design.md §4 映射表）；
+ * App = 雨课堂式自绘布局壳（P-039：窄边栏 + 顶栏，替代原 ProLayout）；六页全量挂载（frontend-design.md §4 映射表）；
  * v0.2.0：index 改封面分流页 HomePage，批次列表挪 /batches（老书签 /batches/:id/*
  * 五页路径全保留不 404）；新增 /yuketang 雨课堂链路页 + 其三条分页子路由
  * （考试列表/考试详情/导入进度，2026-11-25 用户批注「类似雨课堂一样进入新的页面」）。
