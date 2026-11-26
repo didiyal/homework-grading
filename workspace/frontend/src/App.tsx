@@ -1,9 +1,9 @@
 /**
  * 应用壳（P-039 全站 UI 大改）：弃用 ProLayout，改雨课堂式自绘双区导航——
- * 左侧 70px 深色窄边栏（#31364D：顶部头像圆占位 + 中部图标菜单 home=首页 /
- * book=批次列表，图标 + 底部小字，激活项高亮）+ 顶栏（白底 50px：左侧当前页面
- * 标题 20px 粗体；右侧 = 雨课堂连接态「绿点+已连接」（可点下拉含断开连接）+
- * 36px 登录圆圈「刘」）+ 内容区（底色 #F2F4FF）。
+ * 左侧 70px 深色窄边栏（#31364D：顶部头像圆「刘」（雨课堂同位，下拉含断开连接）
+ * + 中部图标菜单 home=首页 / book=批次列表，图标 + 底部小字，激活项高亮）+
+ * 顶栏（白底 50px：左侧当前页面标题 20px 粗体；右侧 = 雨课堂连接态「绿点+已连接」
+ * （可点下拉含断开连接））+ 内容区（底色 #F2F4FF）。
  * 菜单路由映射不变：首页=/、批次列表=/batches（/yuketang* 记首页段）。
  * 登录圆圈纯视觉占位（零鉴权不真登录）；头像/连接态下拉唯一动作 = 断开雨课堂
  * 连接（DELETE /api/yuketang/session → 跳回 /yuketang，经 yuketangEvents 广播
@@ -21,7 +21,6 @@ import {
   YKT_CARD_GRADIENTS,
   YKT_CONTENT_BG,
   YKT_SIDEBAR_ACTIVE_BG,
-  YKT_SIDEBAR_AVATAR_BG,
   YKT_SIDEBAR_BG,
   YKT_SIDEBAR_TEXT,
   YKT_SIDEBAR_TEXT_MUTED,
@@ -142,18 +141,33 @@ export default function App() {
           zIndex: 100,
         }}
       >
-        {/* 顶部头像圆（灰白占位，纯视觉） */}
-        <div
-          style={{
-            width: 36,
-            height: 36,
-            borderRadius: '50%',
-            background: YKT_SIDEBAR_AVATAR_BG,
-            marginTop: 18,
-            marginBottom: 24,
-            flexShrink: 0,
-          }}
-        />
+        {/* 顶部头像圆（雨课堂同位：渐变底 + 字「刘」）：下拉唯一动作 = 断开雨课堂连接 */}
+        <Dropdown menu={sessionMenu} trigger={['click']} placement="bottomRight">
+          <button
+            type="button"
+            aria-label="账号菜单"
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: '50%',
+              border: 'none',
+              cursor: 'pointer',
+              padding: 0,
+              background: YKT_CARD_GRADIENTS[0],
+              color: YKT_SIDEBAR_TEXT,
+              fontSize: 14,
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginTop: 18,
+              marginBottom: 24,
+              flexShrink: 0,
+            }}
+          >
+            刘
+          </button>
+        </Dropdown>
         <nav style={{ width: '100%', display: 'flex', flexDirection: 'column' }}>
           {NAV_ITEMS.map((item) => {
             const active = activeKey === item.key
@@ -239,30 +253,6 @@ export default function App() {
                 </button>
               </Dropdown>
             ) : null}
-            {/* 登录圆圈（纯视觉占位 + 字「刘」，纯渐变底）：下拉唯一动作 = 断开雨课堂连接 */}
-            <Dropdown menu={sessionMenu} trigger={['click']} placement="bottomRight">
-              <button
-                type="button"
-                aria-label="账号菜单"
-                style={{
-                  width: 36,
-                  height: 36,
-                  borderRadius: '50%',
-                  border: 'none',
-                  cursor: 'pointer',
-                  padding: 0,
-                  background: YKT_CARD_GRADIENTS[0],
-                  color: YKT_SIDEBAR_TEXT,
-                  fontSize: 14,
-                  fontWeight: 600,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                刘
-              </button>
-            </Dropdown>
           </div>
         </header>
         <main>
