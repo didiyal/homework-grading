@@ -1,0 +1,27 @@
+{
+  "errcode": 0,
+  "data": {
+    "count": 80,
+    "num_pages": 8.0,
+    "user_list": [
+      {
+        "status": 0, "index": 1, "user_id": 940001, "name": "测试学生甲",
+        "monitor_status": 0, "tradition_class_name": "24计科1班",
+        "number": "202400000001", "department_name": "计算机学院",
+        "score": 92.0, "avatar": "https://example.invalid/avatar1.png"
+      },
+      {
+        "status": 0, "index": 2, "user_id": 940002, "name": "测试学生乙",
+        "monitor_status": 0, "tradition_class_name": "24计科1班",
+        "number": "202400000002", "department_name": "计算机学院",
+        "score": 88.0, "avatar": "https://example.invalid/avatar2.png"
+      },
+      {
+        "status": 0, "index": 3, "user_id": 940099, "name": "测试学生未提交",
+        "monitor_status": 0, "tradition_class_name": "24计科1班",
+        "number": "202400000099", "department_name": "计算机学院",
+        "score": 0.0, "avatar": "https://example.invalid/avatar99.png"
+      }
+    ]
+  }
+}

@@ -8,7 +8,9 @@
 - POST /connect 冲突门（already_connected 409 / connecting 409）；
 - DELETE /session 断开清行；
 - GET /classes、/classes/{id}/exams（type=5 过滤 + 字段投影）、
-  /exams/{id}（详情聚合 + stats 失败降级）；
+  /exams/{id}（详情聚合 + stats 失败降级）、
+  /exams/{id}/gradable（P-040 可批改判定：有主观题/空/AppError 三分支）、
+  /exams/{id} user_list（P-040：第一主观题名单 + 无主观题/失败降级双分支）；
 - 无会话行调数据端点 → 400 yuketang_not_connected。
 """
 from __future__ import annotations
@@ -215,6 +217,14 @@ def test_exam_detail_aggregates(client, db, monkeypatch, api_module):
     ]
     monkeypatch.setattr(api_module, "subj_problem_list", lambda c, cid, eid: problems)
     monkeypatch.setattr(
+        api_module, "subj_user_list",
+        lambda c, cid, eid, pid, page_size=100: [],  # P-040：名单单独测，这里占位防真请求
+    )
+    monkeypatch.setattr(
+        api_module, "stats_user_full",
+        lambda c, cid, eid: ([], {}),  # 摘要/全班形态单独测，这里占位防真请求
+    )
+    monkeypatch.setattr(
         api_module, "stats_basic", lambda c, cid, eid: load_fixture("stats_basic.json")["data"]
     )
 
@@ -231,9 +241,283 @@ def test_exam_detail_aggregates(client, db, monkeypatch, api_module):
     assert body["stats_user"] == {"error": "yuketang_session_expired", "message": "登录态失效"}
 
 
+# ------------------------------------------------------------------
+# P-040：gradable 轻端点 + 详情聚合 user_list
+# ------------------------------------------------------------------
+
+def _mock_problems(monkeypatch, api_module, rows=None) -> None:
+    """把 subj_problem_list mock 成 fixtures 题目（或指定行/异常）。"""
+    if rows is None:
+        rows = load_fixture("subj_problem_list.json")["data"]["problem_list"]
+    if isinstance(rows, Exception):
+        def _raise(c, cid, eid):
+            raise rows
+        monkeypatch.setattr(api_module, "subj_problem_list", _raise)
+    else:
+        problems = [api_module.SubjectProblem.model_validate(p) for p in rows]
+        monkeypatch.setattr(api_module, "subj_problem_list", lambda c, cid, eid: problems)
+
+
+def test_exam_gradable_true(client, db, monkeypatch, api_module):
+    """有主观题 → gradable=true + subjective_count=题数。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    _mock_problems(monkeypatch, api_module)
+    r = client.get("/api/yuketang/exams/920001/gradable", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    body = r.json()
+    assert body == {"ok": True, "gradable": True, "subjective_count": 1}
+
+
+def test_exam_gradable_empty(client, db, monkeypatch, api_module):
+    """problem_list 空（雨课堂不报错但无主观题）→ gradable=false。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    _mock_problems(monkeypatch, api_module, rows=[])
+    r = client.get("/api/yuketang/exams/920001/gradable", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "gradable": False, "subjective_count": 0}
+
+
+def test_exam_gradable_app_error(client, db, monkeypatch, api_module):
+    """无主观题考试雨课堂 subj_problem_list 500（AppError）→ 200 + gradable=false。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    _mock_problems(
+        monkeypatch, api_module,
+        rows=AppError("yuketang_request_failed", "雨课堂接口返回 500", status_code=502),
+    )
+    r = client.get("/api/yuketang/exams/920001/gradable", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "gradable": False, "subjective_count": 0}
+
+
+def test_exam_gradable_requires_classroom_param(client, db, monkeypatch):
+    """classroom_id 缺失 → 422（FastAPI Query 校验）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    r = client.get("/api/yuketang/exams/920001/gradable")
+    assert r.status_code == 422
+
+
+def test_exam_detail_includes_user_list(client, db, monkeypatch, api_module):
+    """详情聚合 user_list：problem_id 用第一主观题 ProblemID，page_size=PAGE_SIZE_USERS。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    _mock_problems(monkeypatch, api_module)
+
+    captured: dict = {}
+
+    def _fake_user_list(c, cid, eid, pid, page_size=100):
+        captured["pid"] = pid
+        captured["page_size"] = page_size
+        return [
+            api_module.SubjectUser.model_validate(u)
+            for u in load_fixture("subj_user_list_page1.json")["data"]["user_exercise_list"]
+        ]
+
+    monkeypatch.setattr(api_module, "subj_user_list", _fake_user_list)
+    monkeypatch.setattr(
+        api_module, "stats_basic", lambda c, cid, eid: load_fixture("stats_basic.json")["data"]
+    )
+    monkeypatch.setattr(
+        api_module, "stats_user", lambda c, cid, eid: load_fixture("stats_user.json")["data"]
+    )
+    monkeypatch.setattr(
+        api_module, "stats_user_full",
+        lambda c, cid, eid: ([], load_fixture("stats_user.json")["data"]),
+    )
+    r = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    body = r.json()
+    assert captured == {"pid": 930001, "page_size": 100}
+    users = body["user_list"]
+    assert [u["user_id"] for u in users] == [940001, 940002]
+    assert users[0]["number"] == "202400000001"
+    assert users[0]["score"] == -1
+    assert users[1]["submit_time"] == "2026-10-10 00:12:00"
+    assert body["user_list_note"] == ""
+
+
+def test_exam_detail_user_list_degrades(client, db, monkeypatch, api_module):
+    """user_list 降级双分支：无主观题 → 空表+note；名单取数失败 → 空表+note。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+
+    # 分支①：无主观题（subj_problem_list 500）——subj_user_list 不应被调用
+    _mock_problems(
+        monkeypatch, api_module,
+        rows=AppError("yuketang_request_failed", "雨课堂接口返回 500", status_code=502),
+    )
+
+    def _spy(*args, **kwargs):
+        raise AssertionError("无主观题时不应调用 subj_user_list")
+
+    monkeypatch.setattr(api_module, "subj_user_list", _spy)
+    monkeypatch.setattr(api_module, "stats_basic", lambda c, cid, eid: {})
+    monkeypatch.setattr(api_module, "stats_user", lambda c, cid, eid: {})
+    monkeypatch.setattr(api_module, "stats_user_full", lambda c, cid, eid: ([], {}))
+    r = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["user_list"] == []
+    assert body["user_list_note"] == "无主观题，无学生名单"
+
+    # 分支②：有主观题但 subj_user_list 失败 → 空表 + note 透出
+    _mock_problems(monkeypatch, api_module)
+
+    def _user_boom(c, cid, eid, pid, page_size=100):
+        raise AppError("yuketang_session_expired", "登录态失效", status_code=401)
+
+    monkeypatch.setattr(api_module, "subj_user_list", _user_boom)
+    r = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["user_list"] == []
+    assert "学生名单不可用" in body["user_list_note"]
+    assert "yuketang_session_expired" in body["user_list_note"]
+
+
 def test_exam_detail_requires_classroom_param(client, db, monkeypatch):
     """classroom_id 缺失 → 422（FastAPI Query 校验）。"""
     patch_fixed_key(monkeypatch)
     make_session_row(db)
     r = client.get("/api/yuketang/exams/920001")
     assert r.status_code == 422
+
+
+# ------------------------------------------------------------------
+# P-040 真链路修正：stats_user 全班分页形态 + 合并未提交行
+# ------------------------------------------------------------------
+
+def test_stats_user_full_paged(api_module):
+    """stats_user_full：全班分页形态按 num_pages 拉全（FakeClient 路由到 fixtures）。"""
+    from tests.unit.ykt_common import FakeClient
+
+    paged = load_fixture("stats_user_paged.json")["data"]
+
+    def _handler(**params):
+        page = params.get("page")
+        if page == 2:
+            return {"user_list": [
+                {"status": 0, "index": 4, "user_id": 940100, "name": "测试学生第二页",
+                 "number": "202400000100", "score": 0.0},
+            ]}
+        if page is not None and page >= 3:
+            return {"user_list": []}  # 后续页空（fixture num_pages=8 的剩余页）
+        return paged
+
+    fake = FakeClient({"/v/exam/stats/user": _handler})
+    rows, raw = api_module.stats_user_full(fake, 910001, 920001)
+    assert [r.user_id for r in rows] == [940001, 940002, 940099, 940100]
+    assert rows[2].name == "测试学生未提交"
+    assert raw["count"] == 80
+    assert raw["num_pages"] == 8.0
+    # 按 num_pages=8 翻页拉全（首页 + page2~8）
+    calls = [c for c in fake.calls if c[0] == "/v/exam/stats/user"]
+    assert len(calls) == 8
+    assert calls[1][1]["page"] == 2
+
+
+def test_stats_user_full_summary(api_module):
+    """stats_user_full：摘要形态（无 user_list 键）不翻页，返回空表 + 原样摘要。"""
+    from tests.unit.ykt_common import FakeClient
+
+    summary = {"done_users_count": 70, "doing_users_count": 3, "not_start_users_count": 7,
+               "objective_problem_count": 10, "objective_user_correct_rate": 0.85}
+    fake = FakeClient({"/v/exam/stats/user": summary})
+    rows, raw = api_module.stats_user_full(fake, 910001, 920001)
+    assert rows == []
+    assert raw == summary
+    assert len(fake.calls) == 1  # 摘要形态不翻页
+
+
+def test_stats_user_full_page_failure_degrades(api_module):
+    """stats_user_full：第 2 页失败降级保留已有名单，不抛异常。"""
+    from tests.unit.ykt_common import FakeClient
+
+    def _handler(**params):
+        if params.get("page") == 2:
+            raise AppError("yuketang_request_failed", "雨课堂接口返回 500", status_code=502)
+        return load_fixture("stats_user_paged.json")["data"]
+
+    fake = FakeClient({"/v/exam/stats/user": _handler})
+    rows, raw = api_module.stats_user_full(fake, 910001, 920001)
+    assert [r.user_id for r in rows] == [940001, 940002, 940099]  # 仅首页 3 行
+
+
+def test_exam_detail_merges_full_class(client, db, monkeypatch, api_module):
+    """detail 聚合：stats_user 全班形态与 subj_user_list 合并——subj 为准，
+    stats_user 多出的 = 未提交（submit_time=None, score=None），total_count 透传。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    _mock_problems(monkeypatch, api_module)
+
+    # subj_user_list 只有 2 名已提交者（940001 未批 / 940002 已批）
+    monkeypatch.setattr(
+        api_module, "subj_user_list",
+        lambda c, cid, eid, pid, page_size=100: [
+            api_module.SubjectUser.model_validate(u)
+            for u in load_fixture("subj_user_list_page1.json")["data"]["user_exercise_list"]
+        ],
+    )
+    monkeypatch.setattr(api_module, "stats_basic", lambda c, cid, eid: {})
+    paged = load_fixture("stats_user_paged.json")["data"]
+    monkeypatch.setattr(api_module, "stats_user", lambda c, cid, eid: paged)
+    monkeypatch.setattr(
+        api_module, "stats_user_full",
+        lambda c, cid, eid: (
+            [api_module.StatsUserRow.model_validate(r) for r in paged["user_list"]],
+            dict(paged),
+        ),
+    )
+    r = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    body = r.json()
+    users = body["user_list"]
+    # 合并后 = 2 已提交 + 1 未提交（940099 不在 subj 名单里）
+    assert len(users) == 3
+    by_id = {u["user_id"]: u for u in users}
+    # 已提交行：submit_time/score 以 subj_user_list 为准（940001 score=-1 未批）
+    assert by_id[940001]["score"] == -1
+    assert by_id[940001]["submit_time"] == "2026-10-09 23:57:48"
+    assert by_id[940002]["score"] == 92
+    # 未提交行：submit_time=None, score=None（stats_user 的 0.0 不可信被丢弃）
+    unsub = by_id[940099]
+    assert unsub["submit_time"] is None
+    assert unsub["score"] is None
+    assert unsub["name"] == "测试学生未提交"
+    assert unsub["number"] == "202400000099"
+    # total_count 透传（count=80 → total_count=80）
+    assert body["stats_user"]["total_count"] == 80
+    assert body["user_list_note"] == ""
+
+
+def test_exam_detail_summary_form_keeps_intact(client, db, monkeypatch, api_module):
+    """detail 聚合：摘要形态（客观题考试）原样保留，不做合并、不加 total_count。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    _mock_problems(monkeypatch, api_module)
+    monkeypatch.setattr(
+        api_module, "subj_user_list",
+        lambda c, cid, eid, pid, page_size=100: [
+            api_module.SubjectUser.model_validate(u)
+            for u in load_fixture("subj_user_list_page1.json")["data"]["user_exercise_list"]
+        ],
+    )
+    summary = {"done_users_count": 70, "doing_users_count": 3, "not_start_users_count": 7,
+               "participation_users_count": 80, "objective_problem_count": 10}
+    monkeypatch.setattr(api_module, "stats_basic", lambda c, cid, eid: {})
+    monkeypatch.setattr(api_module, "stats_user", lambda c, cid, eid: summary)
+    monkeypatch.setattr(
+        api_module, "stats_user_full",
+        lambda c, cid, eid: ([], dict(summary)),
+    )
+    r = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    body = r.json()
+    # 摘要形态：user_list 只有 subj 的 2 行，不合并；stats_user 原样保留
+    assert len(body["user_list"]) == 2
+    assert body["stats_user"]["done_users_count"] == 70
+    assert body["stats_user"]["objective_problem_count"] == 10
+    assert "total_count" not in body["stats_user"]

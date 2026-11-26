@@ -105,6 +105,26 @@ class SubjectUser(_IgnoreExtra):
     count_picture: int | None = None
 
 
+class StatsUserRow(_IgnoreExtra):
+    """stats_user 全班表现表行（P-040 真链路实测形态，实验一 exam_id=2141197）。
+
+    /v/exam/stats/user 对该考试返回的不是摘要字段，而是全班完整表现表分页：
+    {count: 80, num_pages: 8.0, user_list: [每页 10 行]}——行含 status/score 等
+    （无 submit_time；score 未提交者为 0.0，不可信，以 subj_user_list 为准）。
+    摘要字段（done_users_count 等）在客观题考试（习题六）形态下才存在。
+    """
+
+    user_id: int
+    name: str | None = None
+    number: str | None = None
+    status: int | None = None
+    index: int | None = None
+    score: float | None = None
+    monitor_status: int | None = None
+    tradition_class_name: str | None = None
+    department_name: str | None = None
+
+
 class AttachmentFile(_IgnoreExtra):
     fileType: str | None = None
     fileName: str | None = None
@@ -246,3 +266,39 @@ def stats_user(client: YuketangClient, classroom_id: int, exam_id: int) -> dict:
         "/v/exam/stats/user", classroom_id=classroom_id, exam_id=exam_id,
     )
     return data if isinstance(data, dict) else {}
+
+
+def stats_user_full(
+    client: YuketangClient, classroom_id: int, exam_id: int,
+) -> tuple[list[StatsUserRow], dict]:
+    """stats_user 全班名单拉全 + 原样摘要透传（P-040 真链路实测修正）。
+
+    两种形态兼容：
+    - **全班表现表分页形态**（实验一实测）：data 含 ``user_list`` 键 +
+      ``count``/``num_pages`` → 按 num_pages 循环拉全（每页 10 行，page 参数；
+      失败降级保留已拉到的名单），返回 (全班行, 原样 data)；
+    - **摘要形态**（客观题考试习题六：done_users_count 等）：无 ``user_list``
+      键 → 不再翻页，返回 ([], 原样 data)。
+    """
+    data = client.get_data(
+        "/v/exam/stats/user", classroom_id=classroom_id, exam_id=exam_id,
+    )
+    if not isinstance(data, dict) or "user_list" not in data:
+        return [], data if isinstance(data, dict) else {}
+    rows = [StatsUserRow.model_validate(r) for r in data.get("user_list") or []]
+    raw_pages = data.get("num_pages")
+    try:
+        num_pages = int(raw_pages) if raw_pages is not None else 1
+    except (TypeError, ValueError):
+        num_pages = 1
+    for page in range(2, min(num_pages, _MAX_PAGES) + 1):
+        try:
+            more = client.get_data(
+                "/v/exam/stats/user", classroom_id=classroom_id, exam_id=exam_id,
+                page=page,
+            )
+        except Exception:  # noqa: BLE001  翻页失败降级保留已有名单，不让详情页打不开
+            break
+        if isinstance(more, dict):
+            rows.extend(StatsUserRow.model_validate(r) for r in more.get("user_list") or [])
+    return rows, data

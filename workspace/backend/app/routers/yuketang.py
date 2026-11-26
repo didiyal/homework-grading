@@ -3,7 +3,9 @@
 - 会话三件套：GET /session（状态快照，**零凭证字段回传**）/ POST /connect
   （发起扫码中转，409 冲突门）/ DELETE /session（断开清行）；
 - 数据两件套：GET /classes（课程班级树）、GET /classes/{classroom_id}/exams
-  （teach_log 过滤 type=5 试卷）、GET /exams/{exam_id}（详情聚合，只读 GET）；
+  （teach_log 过滤 type=5 试卷）、GET /exams/{exam_id}（详情聚合，只读 GET，
+  P-040 起含 user_list 学生名单）、GET /exams/{exam_id}/gradable（可批改判定，
+  只调 subj_problem_list 1 个请求）；
 - 错误统一走 AppError（yuketang_session_expired 401 / yuketang_not_connected 400 /
   yuketang_connecting 409 / yuketang_already_connected 409）。
 """
@@ -102,7 +104,23 @@ def get_exam_detail(
     subj_problem_list 会返回 500——**题目列表失败降级为空 + note 透出**，
     前端对无主观题禁用「批改」按钮；stats 同样降级为 error 字段。
     任何子源失败都不让详情页打不开（502 已实测踩中）。
+
+    P-040 补充：聚合再加 ``user_list``（第一主观题的提交名单，PAGE_SIZE_USERS
+    一页拉全）——详情页学生表现表数据源；无主观题或取数失败 → 空表 +
+    ``user_list_note`` 透出，同样不让详情页打不开。
+
+    P-040 真链路修正（实验一实测）：stats_user 对主观题考试返回的是**全班
+    完整表现表分页形态**（count/num_pages/user_list，每页 10 行），不是摘要
+    字段——按 num_pages 拉全后与 subj_user_list 按 user_id 合并：**submit_time
+    与 score 以 subj_user_list 为准**（-1=未批）；stats_user 全量行中不在
+    subj_user_list 的 = 未提交（submit_time=None, score=None）。合并后
+    user_list = 全班（实验一 80 行含未提交 7 人）。stats_user 摘要字段缺失时
+    透传 count 为 ``total_count``（前端仪表盘分母）。客观题考试的摘要形态
+    （done_users_count 等）原样保留不破坏。
     """
+    subj_list: list[ykt_api.SubjectUser] = []
+    user_list_note = ""
+    stats_user_rows: list[ykt_api.StatsUserRow] = []
     with _client(db) as client:
         try:
             problems = ykt_api.subj_problem_list(client, classroom_id, exam_id)
@@ -115,13 +133,86 @@ def get_exam_detail(
                 stats[name] = fn(client, classroom_id, exam_id)
             except AppError as exc:
                 stats[name] = {"error": exc.code, "message": exc.message}
+        # stats_user 全班名单拉全（分页形态才翻页；摘要形态返回空表 + 原样摘要）
+        if "error" not in stats["stats_user"]:
+            try:
+                stats_user_rows, stats["stats_user"] = ykt_api.stats_user_full(
+                    client, classroom_id, exam_id,
+                )
+            except AppError as exc:
+                stats_user_rows = []
+                stats["stats_user"] = {"error": exc.code, "message": exc.message}
+        if problems:
+            try:
+                subj_list = ykt_api.subj_user_list(
+                    client, classroom_id, exam_id,
+                    problems[0].content.ProblemID,
+                    page_size=ykt_api.PAGE_SIZE_USERS,
+                )
+            except AppError as exc:
+                user_list_note = f"学生名单不可用（{exc.code}）"
+        else:
+            user_list_note = "无主观题，无学生名单"
+
+    # 合并：submit_time/score 以 subj_user_list 为准；stats_user 多出的 = 未提交
+    merged: list[dict] = [u.model_dump() for u in subj_list]
+    if stats_user_rows:
+        subj_ids = {u.user_id for u in subj_list}
+        for row in stats_user_rows:
+            if row.user_id not in subj_ids:
+                merged.append({
+                    "user_id": row.user_id,
+                    "name": row.name or "",
+                    "number": row.number,
+                    "submit_time": None,
+                    "score": None,
+                    "rid": None,
+                    "status": row.status,
+                    "anomaly_status": None,
+                    "count_words": None,
+                    "count_picture": None,
+                })
+        # 摘要字段缺失时透传 count 为 total_count（前端仪表盘分母）
+        su = stats["stats_user"]
+        if isinstance(su, dict) and "total_count" not in su:
+            raw_count = su.get("count")
+            if isinstance(raw_count, (int, float)) and not isinstance(raw_count, bool):
+                su["total_count"] = int(raw_count)
+            else:
+                su["total_count"] = len(stats_user_rows)
     return {
         "ok": True,
         "exam_id": exam_id,
         "classroom_id": classroom_id,
         "problems": [p.model_dump() for p in problems],
         "problems_note": problems_note,
+        "user_list": merged,
+        "user_list_note": user_list_note,
         **stats,
+    }
+
+
+@router.get("/exams/{exam_id}/gradable")
+def get_exam_gradable(
+    exam_id: int,
+    classroom_id: int = Query(..., description="雨课堂 classroom_id（必填查询参数）"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """可批改判定（P-040 轻端点：只调 subj_problem_list 1 个雨课堂请求）。
+
+    无主观题的考试（如课堂习题）雨课堂 subj_problem_list 会 500（AppError）
+    或 problem_list 为空 → gradable=false, subjective_count=0；前端考试列表
+    批改按钮据此切换（判定为装饰性增强，失败静默保持禁用态）。
+    """
+    with _client(db) as client:
+        try:
+            problems = ykt_api.subj_problem_list(client, classroom_id, exam_id)
+        except AppError:
+            return {"ok": True, "gradable": False, "subjective_count": 0}
+    return {
+        "ok": True,
+        "gradable": len(problems) > 0,
+        "subjective_count": len(problems),
     }
 
 

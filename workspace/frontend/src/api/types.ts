@@ -301,15 +301,40 @@ export interface YuketangProblem {
   }
 }
 
+/** 主观题提交名单行（GET /api/yuketang/exams/{id} 的 user_list[] 元素；score=-1 未批改） */
+export interface YuketangSubjectUser {
+  user_id: number
+  name: string
+  number: string | null
+  submit_time: string | null
+  score: number | null
+  rid: number | null
+  status: number | null
+  anomaly_status: number | null
+  count_words: number | null
+  count_picture: number | null
+}
+
 /** 考试详情聚合：GET /api/yuketang/exams/{exam_id}?classroom_id=（只读） */
 export interface YuketangExamDetail {
   ok: true
   exam_id: number
   classroom_id: number
   problems: YuketangProblem[]
+  /** 学生提交名单（第一主观题；无主观题/取数失败为空数组） */
+  user_list: YuketangSubjectUser[]
+  /** user_list 降级说明（正常时为空字符串） */
+  user_list_note: string
   /** stats 摘要（结构未实测，宽松透传；后端取数失败时为 {error, message}） */
   stats_basic: Record<string, unknown>
   stats_user: Record<string, unknown>
+}
+
+/** 可批改判定：GET /api/yuketang/exams/{exam_id}/gradable?classroom_id=（轻端点） */
+export interface YuketangGradable {
+  ok: true
+  gradable: boolean
+  subjective_count: number
 }
 
 /** 导入发起响应：POST /api/yuketang/import（body {classroom_id, exam_id} → {batch_id}） */

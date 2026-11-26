@@ -10,7 +10,9 @@
  * - 班级信息优先取首页 route state（YuketangClassroom）；课程名 route state 未携带，
  *   挂载后现查 GET classes 兜底一次（仅一次，失败静默落班级名兜底）；
  * - 会话失效/尚未连接给「重新扫码连接」：清凭证 → 重新发起扫码 → 回连接页展示
- *   二维码（AC-V020-02 自救路径，连接 UI 单源在 /yuketang）。
+ *   二维码（AC-V020-02 自救路径，连接 UI 单源在 /yuketang）；
+ * - P-040 可批改判定：列表加载完成后逐场调 gradable 轻端点，判定完成前批改
+ *   按钮灰色禁用；gradable=false → 灰色禁用「暂不支持」（失败静默保持禁用）。
  */
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Empty, Skeleton, Space, theme } from 'antd'
@@ -21,7 +23,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { getYuketangClasses, getYuketangExams } from '../../api/yuketang'
+import { getYuketangClasses, getYuketangExamGradable, getYuketangExams } from '../../api/yuketang'
 import { errText } from '../../shared/errorMessage'
 import { YKT_CLASS_BANNER_GRADIENT } from '../../theme'
 import { ExamKindPill, StatNumber } from './entryPieces'
@@ -67,12 +69,15 @@ export default function ExamListPage() {
   const [examsLoading, setExamsLoading] = useState(false)
   const [examsError, setExamsError] = useState<string | null>(null)
   const [examsReconnect, setExamsReconnect] = useState(false)
+  // P-040 可批改判定：exam.id → gradable（缺项 = 判定中，按钮先禁用）
+  const [gradableMap, setGradableMap] = useState<Record<number, boolean>>({})
 
   const loadExams = useCallback(() => {
     if (classroomId === null) return
     setExamsLoading(true)
     setExamsError(null)
     setExamsReconnect(false)
+    setGradableMap({}) // 刷新后旧判定作废，重走轻端点
     getYuketangExams(classroomId)
       .then((data) => setExams(data))
       .catch((err) => {
@@ -86,6 +91,29 @@ export default function ExamListPage() {
   useEffect(() => {
     loadExams()
   }, [loadExams])
+
+  // P-040：列表加载完成后逐场判定「可批改」（串行——后端 client 自带 0.3s 间隔，
+  // 前端不并发轰接口）。判定是装饰性增强：单场失败静默，保持禁用态即可。
+  useEffect(() => {
+    if (exams === null || exams.length === 0 || classroomId === null) return
+    let alive = true
+    const run = async () => {
+      for (const exam of exams) {
+        const examId = exam.courseware_id ?? exam.id
+        try {
+          const res = await getYuketangExamGradable(examId, classroomId)
+          if (!alive) return
+          setGradableMap((prev) => ({ ...prev, [exam.id]: res.gradable }))
+        } catch {
+          // 失败静默：该场考试留在禁用态
+        }
+      }
+    }
+    void run()
+    return () => {
+      alive = false
+    }
+  }, [exams, classroomId])
 
   // 班级横幅信息兜底现查（courseName 仅现查可得；route state 命中时也现查补课程名）。
   // 注意不能用「只跑一次」ref：StrictMode 双执行下第一次的结果会被 cleanup
@@ -317,12 +345,13 @@ export default function ExamListPage() {
             </div>
             <Button
               type="primary"
+              disabled={gradableMap[exam.id] !== true}
               onClick={(e) => {
                 e.stopPropagation()
                 openExam(exam)
               }}
             >
-              批改
+              {gradableMap[exam.id] === false ? '暂不支持' : '批改'}
             </Button>
           </div>
         ))

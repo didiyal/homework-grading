@@ -1,67 +1,173 @@
 /**
- * 雨课堂·考试详情页（v0.2.0 分页重构 + P-039 条目卡视觉体系改版）：
- * 考试详情自抽屉拆为独立页（2026-11-25 用户批注「进入新的页面」链路）。
- * P-039 改版：沿用考试列表页的条目卡视觉体系（白卡 + 「考试」胶囊标签 + 大数字
- * 统计），功能逻辑零改动——
- * - 页头考试名 + 返回按钮（固定回考试列表页）改为「返回考试列表」链接 + 头部白卡
- *   （胶囊标签 + 标题 + 「批改」主蓝按钮 + 已完成/未完成/满分/主观题数大数字 +
- *   发布/截止元信息行）；「批改」按钮：无主观题禁用（防御渲染不变）；
- * - 详情内容原样搬移：题目列表（考题 HTML 转纯文本展示；无主观题给警示并透出
- *   后端 problems_note 降级文案）/ 提交统计（StatsSummary 宽松防御渲染）套白卡；
- * - 确认后 POST import → navigate 进独立导入进度页（不再抽屉内点批改）。
- * 详情为严格只读：点「批改」之前系统对长江雨课堂零数据改动（AC-V020-04）。
+ * 雨课堂·考试详情页（P-040 一比一仿雨课堂 papersummary 页，取证见
+ * docs/development/v0.2.0/yuketang-style-spec.md §6）：
+ * 功能逻辑零改动（loadDetail / 考试行兜底匹配 / 批改确认跳转 / 导入跳转原样保留），
+ * 只重做呈现层，自上而下三段：
+ * - 头部行：返回链接（返回考试列表）+ 考试标题粗体 + 考试时间区间灰字 +
+ *   右侧「一键导入」主蓝实心按钮（保留导入确认逻辑与无主观题禁用）；
+ * - 两栏白卡（Row/Col 响应式）：左「学生统计」内联 SVG 半圆环仪表盘（中央大数字
+ *   N 人 + 已完成考试，弧长按 done/total 比例；图例 进行中/未开始）；右「试卷统计」
+ *   平均分大数字 + 分数分布纯 div 柱状图（0-100 每 10 分一段）+ 客观题正确率
+ *   进度条 / 主观题数·满分行；平均分/分布全部前端自算（score=-1 未批改不计入）；
+ * - 学生表现表（白卡）：搜索框（本地过滤姓名/学号）+ radio 筛选（全部/已提交/
+ *   未提交，人数徽标）+ 表格列 排名（得分降序前三名奖牌，无分排后）· 姓名 ·
+ *   学号 · 提交时间 · 得分（-1 未批）· 状态（交卷判定用 submit_time 是否为空）。
+ * 数据源：detail 聚合端点（P-040 起带 user_list）+ stats_user 宽松字段防御读取。
+ * 详情为严格只读：点「一键导入」之前系统对长江雨课堂零数据改动（AC-V020-04）。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { CSSProperties } from 'react'
 import {
   Alert,
   App as AntdApp,
+  Badge,
   Button,
-  Descriptions,
+  Col,
+  Input,
+  Progress,
+  Radio,
+  Row,
   Skeleton,
   Space,
-  Typography,
+  Table,
   theme,
+  Typography,
 } from 'antd'
-import { ArrowLeftOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, SearchOutlined } from '@ant-design/icons'
+import type { ColumnsType } from 'antd/es/table'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { getYuketangExamDetail, getYuketangExams } from '../../api/yuketang'
 import { errText } from '../../shared/errorMessage'
-import { ExamKindPill, StatNumber } from './entryPieces'
-import { fmtDateTime, htmlToText, needsReconnectOrConnect, parseRouteId } from './utils'
+import { fmtDateTime, needsReconnectOrConnect, parseRouteId } from './utils'
 import { useReconnectToHome } from './useReconnectToHome'
 import { startImportOrExplain } from './importStart'
-import type { YuketangExam, YuketangExamDetail } from '../../api/types'
+import type { YuketangExam, YuketangExamDetail, YuketangSubjectUser } from '../../api/types'
 
-/**
- * 详情统计摘要（stats_basic/stats_user 结构未实测 → 宽松防御渲染）：
- * 基本类型键逐对展示；stats_user 的 score_distribution（段:人数）展开；
- * 后端降级（{error, message}）或空数据给「暂不可用/暂无数据」，不让页面打不开。
- */
-function StatsSummary({ title, data }: { title: string; data: Record<string, unknown> }) {
-  if (typeof data.error === 'string') {
-    return (
-      <Typography.Text type="secondary">
-        {title}暂不可用：{String(data.message ?? data.error)}
-      </Typography.Text>
-    )
-  }
-  const items: { key: string; label: string; children: string }[] = []
-  for (const [key, value] of Object.entries(data)) {
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-      items.push({ key, label: key, children: String(value) })
-    } else if (key === 'score_distribution' && typeof value === 'object' && value !== null) {
-      for (const [seg, count] of Object.entries(value as Record<string, unknown>)) {
-        if (typeof count === 'number' || typeof count === 'string') {
-          items.push({ key: `dist-${seg}`, label: `${seg} 分`, children: `${count} 人` })
-        }
-      }
-    }
-  }
-  if (items.length === 0) {
-    return <Typography.Text type="secondary">{title}暂无数据</Typography.Text>
-  }
-  return <Descriptions size="small" column={3} title={title} items={items} />
+/** 前三名奖牌（得分降序，无分排后不授奖） */
+const MEDALS = ['🥇', '🥈', '🥉']
+/** 学生表现表分页大小 */
+const TABLE_PAGE_SIZE = 10
+
+/** 宽松取数：stats_user（结构未实测）里的数字字段，兼容数字/数字串，缺失返 null */
+function numOf(data: Record<string, unknown>, key: string): number | null {
+  const v = data[key]
+  if (typeof v === 'number' && Number.isFinite(v)) return v
+  if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v)
+  return null
 }
+
+/** 有效分：score 为 >=0 的数字才计入统计（-1 未批改 / null 缺失不计入） */
+function validScore(score: number | null | undefined): number | null {
+  return typeof score === 'number' && score >= 0 ? score : null
+}
+
+/** 正确率展示值：0~1 视为比例 ×100，>1 视为已是百分数（雨课堂字段形态未实测的防御） */
+function fmtRate(v: number): string {
+  const pct = v > 0 && v <= 1 ? v * 100 : v
+  return String(Math.round(pct * 10) / 10)
+}
+
+/** 半圆环仪表盘（内联 SVG 手绘，strokeDasharray 控制弧长，不引图表库） */
+function StudentGauge({ done, total }: { done: number; total: number }) {
+  const { token } = theme.useToken()
+  const W = 260
+  const H = 150
+  const R = 112
+  const CX = W / 2
+  const CY = H - 10
+  const ARC_LEN = Math.PI * R
+  const ratio = total > 0 ? Math.min(Math.max(done / total, 0), 1) : 0
+  const track = `M ${CX - R} ${CY} A ${R} ${R} 0 0 1 ${CX + R} ${CY}`
+  return (
+    <div style={{ position: 'relative', width: W, height: H, margin: '0 auto' }}>
+      <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} role="img" aria-label="学生完成情况仪表盘">
+        <path d={track} fill="none" stroke={token.colorFillSecondary} strokeWidth={16} strokeLinecap="round" />
+        {ratio > 0 ? (
+          <path
+            d={track}
+            fill="none"
+            stroke={token.colorPrimary}
+            strokeWidth={16}
+            strokeLinecap="round"
+            strokeDasharray={`${ratio * ARC_LEN} ${ARC_LEN}`}
+          />
+        ) : null}
+        {/* 刻度 0 ~ 总人数 */}
+        <text x={CX - R} y={CY + 18} fontSize={11} fill={token.colorTextSecondary}>0</text>
+        <text x={CX + R} y={CY + 18} fontSize={11} fill={token.colorTextSecondary} textAnchor="end">
+          {total}
+        </text>
+      </svg>
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'flex-end',
+          paddingBottom: 2,
+        }}
+      >
+        <div style={{ color: token.colorText, lineHeight: 1.1 }}>
+          <span style={{ fontSize: 34, fontWeight: 600 }}>{done}</span>
+          <span style={{ fontSize: 16, marginLeft: 4 }}>人</span>
+        </div>
+        <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 2 }}>已完成考试</div>
+      </div>
+    </div>
+  )
+}
+
+/** 分数分布柱状图（纯 div，10 分段 0-100，柱高按人数比例） */
+function ScoreBars({ bins }: { bins: number[] }) {
+  const { token } = theme.useToken()
+  const max = Math.max(...bins, 0)
+  return (
+    <div style={{ display: 'flex', alignItems: 'stretch', gap: 8, marginTop: 12 }}>
+      {bins.map((count, i) => (
+        <div
+          key={i}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+          }}
+        >
+          <div style={{ fontSize: 11, color: token.colorTextSecondary, height: 16, lineHeight: '16px' }}>
+            {count > 0 ? count : ''}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'center', height: 88, width: '100%' }}>
+            <div
+              style={{
+                width: '72%',
+                maxWidth: 30,
+                height: max > 0 && count > 0 ? `${Math.max((count / max) * 100, 6)}%` : 0,
+                background: token.colorPrimary,
+                opacity: 0.85,
+                borderRadius: '4px 4px 0 0',
+              }}
+            />
+          </div>
+          <div style={{ fontSize: 10, color: token.colorTextSecondary, marginTop: 4, whiteSpace: 'nowrap' }}>
+            {i * 10}-{i === 9 ? 100 : (i + 1) * 10}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/** 学生表现表行 = user_list 行 + 本地派生字段（排名 / 交卷态） */
+interface StudentRow extends YuketangSubjectUser {
+  key: number
+  rank: number
+  submitted: boolean
+}
+
+type StatusFilter = 'all' | 'submitted' | 'unsubmitted'
 
 /** 考试列表页经 route state 携带的考试行（缺失或 id 不符则现查 exams 兜底） */
 interface ExamRouteState {
@@ -108,7 +214,7 @@ export default function ExamDetailPage() {
     loadDetail()
   }, [loadDetail])
 
-  // 考试行兜底现查（装饰性基本信息；失败静默保持 null，统计列显示 '-' 不打断详情主体）
+  // 考试行兜底现查（装饰性基本信息；失败静默保持 null，头部显示兜底标题不打断详情主体）
   useEffect(() => {
     if (exam !== null || classroomId === null || examId === null) return
     let alive = true
@@ -118,7 +224,7 @@ export default function ExamDetailPage() {
         setExam(exams.find((item) => item.courseware_id === examId) ?? null)
       })
       .catch(() => {
-        /* 考试行拿不到就保持 null：基本信息列显示 '-' */
+        /* 考试行拿不到就保持 null：时间区间不渲染 */
       })
     return () => {
       alive = false
@@ -129,7 +235,7 @@ export default function ExamDetailPage() {
     navigate(classroomId !== null ? `/yuketang/classroom/${classroomId}` : '/yuketang')
   }
 
-  /** 「批改」：确认后 POST import → 独立导入进度页（导入前全程只读，AC-V020-04） */
+  /** 「一键导入」：确认后 POST import → 独立导入进度页（导入前全程只读，AC-V020-04） */
   const handleGrade = () => {
     if (classroomId === null || examId === null) return
     const title = exam?.title ?? `考试${examId}`
@@ -149,6 +255,139 @@ export default function ExamDetailPage() {
     })
   }
 
+  // ---- 学生表现表（本地数据 + 本地过滤） ----
+  const rows = useMemo<StudentRow[]>(() => {
+    const list = detail?.user_list ?? []
+    const sorted = [...list].sort(
+      (a, b) => (validScore(b.score) ?? -1) - (validScore(a.score) ?? -1),
+    )
+    return sorted.map((u, i) => ({
+      ...u,
+      key: u.user_id,
+      rank: i + 1,
+      submitted: Boolean(u.submit_time),
+    }))
+  }, [detail])
+
+  const [search, setSearch] = useState('')
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
+  const [page, setPage] = useState(1)
+  // 筛选变化在事件处理器里直接回第一页（防停留在超出页码范围的空页）
+  const onSearchChange = (value: string) => {
+    setSearch(value)
+    setPage(1)
+  }
+  const onStatusFilterChange = (value: StatusFilter) => {
+    setStatusFilter(value)
+    setPage(1)
+  }
+
+  const submittedCount = useMemo(() => rows.filter((r) => r.submitted).length, [rows])
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return rows.filter((r) => {
+      if (statusFilter === 'submitted' && !r.submitted) return false
+      if (statusFilter === 'unsubmitted' && r.submitted) return false
+      if (!q) return true
+      return (
+        (r.name ?? '').toLowerCase().includes(q) ||
+        (r.number ?? '').toLowerCase().includes(q)
+      )
+    })
+  }, [rows, search, statusFilter])
+
+  // ---- 统计卡数据（stats_user 优先，缺省回退 user_list 自算） ----
+  const gaugeDone = useMemo(() => {
+    const stat = detail ? numOf(detail.stats_user, 'done_users_count') : null
+    return stat ?? submittedCount
+  }, [detail, submittedCount])
+  const gaugeTotal = useMemo(() => {
+    // P-040 真链路修正：全班分页形态下 total_count 是全班人数（含未提交）；
+    // 摘要形态用 participation_users_count；都缺省回退全量行数
+    const total = detail ? numOf(detail.stats_user, 'total_count') : null
+    const participation = detail ? numOf(detail.stats_user, 'participation_users_count') : null
+    return total ?? participation ?? rows.length
+  }, [detail, rows.length])
+  const doingCount = detail ? numOf(detail.stats_user, 'doing_users_count') : null
+  // 未开始 = 未提交数（真实可算）；摘要形态有 not_start_users_count 时优先用
+  const notStartCount = useMemo(() => {
+    const stat = detail ? numOf(detail.stats_user, 'not_start_users_count') : null
+    return stat ?? rows.length - submittedCount
+  }, [detail, rows.length, submittedCount])
+
+  const avgScore = useMemo(() => {
+    const scores = rows
+      .map((r) => validScore(r.score))
+      .filter((s): s is number => s !== null)
+    if (scores.length === 0) return null
+    return Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10
+  }, [rows])
+
+  const bins = useMemo(() => {
+    const arr: number[] = Array.from({ length: 10 }, () => 0)
+    rows.forEach((r) => {
+      const s = validScore(r.score)
+      if (s === null) return
+      const idx = Math.min(Math.max(Math.floor(s / 10), 0), 9)
+      arr[idx] += 1
+    })
+    return arr
+  }, [rows])
+
+  const objectiveCount = detail ? numOf(detail.stats_user, 'objective_problem_count') : null
+  const correctRate = detail ? numOf(detail.stats_user, 'objective_user_correct_rate') : null
+
+  // 题目列表降级文案（后端聚合层 problems_note：字段未收录进 types，局部断言读取）
+  const problemsNote =
+    detail !== null
+      ? ((detail as YuketangExamDetail & { problems_note?: string | null }).problems_note ?? null)
+      : null
+
+  const columns: ColumnsType<StudentRow> = [
+    {
+      title: '排名',
+      dataIndex: 'rank',
+      width: 76,
+      render: (rank: number, row) =>
+        rank <= MEDALS.length && validScore(row.score) !== null ? (
+          <span style={{ fontSize: 16 }}>{MEDALS[rank - 1]}</span>
+        ) : (
+          rank
+        ),
+    },
+    { title: '姓名', dataIndex: 'name', render: (v: string) => v || '—' },
+    { title: '学号', dataIndex: 'number', render: (v: string | null) => v || '—' },
+    {
+      title: '提交时间',
+      dataIndex: 'submit_time',
+      render: (v: string | null) => (v ? fmtDateTime(v) : '—'),
+    },
+    {
+      title: '得分',
+      dataIndex: 'score',
+      render: (v: number | null, row) => {
+        // 未提交（score=None）→ 「—」；已提交未批（score=-1）→ 「未批」
+        if (!row.submitted) return <span style={{ color: token.colorTextTertiary }}>—</span>
+        const s = validScore(v)
+        return s !== null ? (
+          <span style={{ fontWeight: 600 }}>{s}</span>
+        ) : (
+          <span style={{ color: token.colorTextTertiary }}>未批</span>
+        )
+      },
+    },
+    {
+      title: '状态',
+      dataIndex: 'submitted',
+      render: (submitted: boolean) =>
+        submitted ? (
+          '已交卷'
+        ) : (
+          <span style={{ color: token.colorTextTertiary }}>未提交</span>
+        ),
+    },
+  ]
+
   if (classroomId === null || examId === null) {
     return (
       <div style={{ padding: '24px 40px' }}>
@@ -162,17 +401,23 @@ export default function ExamDetailPage() {
     )
   }
 
-  // 题目列表降级文案（后端聚合层 problems_note：题目列表不可用时透出原因；
-  // 字段未收录进前端 types——红线不动，此处局部结构断言读取，缺省不渲染）
-  const problemsNote =
-    detail !== null
-      ? ((detail as YuketangExamDetail & { problems_note?: string | null }).problems_note ?? null)
-      : null
+  /** 白卡通用样式（雨课堂 papersummary 卡片形态） */
+  const cardStyle: CSSProperties = {
+    background: token.colorBgContainer,
+    borderRadius: 12,
+    padding: 24,
+  }
+  const cardTitleStyle: CSSProperties = {
+    fontSize: 16,
+    fontWeight: 600,
+    color: token.colorText,
+    marginBottom: 16,
+  }
 
-  /** 主体内容三态（骨架 / 错误重试 / 详情），防御渲染与原抽屉一致 */
+  /** 主体内容三态（骨架 / 错误重试 / 详情） */
   const detailBody = detailLoading ? (
-    <div style={{ background: token.colorBgContainer, borderRadius: 12, padding: 24 }}>
-      <Skeleton active paragraph={{ rows: 6 }} />
+    <div style={{ ...cardStyle, marginBottom: 16 }}>
+      <Skeleton active paragraph={{ rows: 8 }} />
     </div>
   ) : detailError ? (
     <Alert
@@ -194,59 +439,183 @@ export default function ExamDetailPage() {
     />
   ) : detail ? (
     <>
-      {/* —— 考试内容 —— */}
-      <div style={{ fontSize: 16, fontWeight: 600, color: token.colorText, margin: '8px 0 12px' }}>
-        考试内容
-      </div>
-      {detail.problems.length > 0 ? (
-        detail.problems.map((p) => (
-          <div
-            key={p.content.ProblemID}
-            style={{
-              background: token.colorBgContainer,
-              borderRadius: 8,
-              padding: 16,
-              marginBottom: 12,
-            }}
-          >
-            <div style={{ fontSize: 14, fontWeight: 600, color: token.colorText, marginBottom: 8 }}>
-              第 {p.index} 题
+      {/* —— 两栏统计卡（左 学生统计 / 右 试卷统计） —— */}
+      <Row gutter={16}>
+        <Col xs={24} lg={12} style={{ marginBottom: 16 }}>
+          <div style={{ ...cardStyle, height: '100%' }}>
+            <div style={cardTitleStyle}>学生统计</div>
+            <StudentGauge done={gaugeDone} total={gaugeTotal} />
+            <div
+              style={{
+                marginTop: 12,
+                textAlign: 'center',
+                fontSize: 13,
+                color: token.colorTextSecondary,
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                gap: 6,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: token.colorTextQuaternary,
+                    display: 'inline-block',
+                  }}
+                />
+                未开始 {notStartCount} 人
+              </span>
+              {doingCount !== null ? (
+                <>
+                  <span>·</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: '50%',
+                        background: token.colorPrimary,
+                        display: 'inline-block',
+                      }}
+                    />
+                    进行中 {doingCount} 人
+                  </span>
+                </>
+              ) : null}
             </div>
-            <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-              {htmlToText(p.content.Body) || '（该题无文本内容）'}
-            </Typography.Paragraph>
           </div>
-        ))
-      ) : (
-        <Alert
-          type="warning"
-          showIcon
-          message="该考试没有主观题，无法导入批改"
-          description={problemsNote || undefined}
-          style={{ marginBottom: 8 }}
+        </Col>
+        <Col xs={24} lg={12} style={{ marginBottom: 16 }}>
+          <div style={{ ...cardStyle, height: '100%' }}>
+            <div style={cardTitleStyle}>试卷统计</div>
+            <div style={{ textAlign: 'center', marginTop: 4 }}>
+              <div style={{ color: token.colorText, lineHeight: 1.2 }}>
+                <span style={{ fontSize: 34, fontWeight: 600 }}>{avgScore ?? '-'}</span>
+              </div>
+              <div style={{ fontSize: 12, color: token.colorTextSecondary, marginTop: 2 }}>
+                平均分
+              </div>
+            </div>
+            {avgScore === null ? (
+              <div
+                style={{
+                  textAlign: 'center',
+                  fontSize: 12,
+                  color: token.colorTextTertiary,
+                  marginTop: 8,
+                }}
+              >
+                雨课堂尚未公布得分
+              </div>
+            ) : null}
+            <ScoreBars bins={bins} />
+            {objectiveCount !== null && objectiveCount > 0 ? (
+              <div style={{ marginTop: 20 }}>
+                <div style={{ fontSize: 14, color: token.colorText }}>
+                  客观题数{' '}
+                  <span style={{ fontWeight: 600 }}>{objectiveCount}</span> · 正确率{' '}
+                  <span style={{ fontWeight: 600 }}>
+                    {correctRate !== null ? `${fmtRate(correctRate)}%` : '-'}
+                  </span>
+                </div>
+                {correctRate !== null ? (
+                  <Progress
+                    percent={Math.min(Math.max(correctRate > 0 && correctRate <= 1 ? correctRate * 100 : correctRate, 0), 100)}
+                    showInfo={false}
+                    strokeWidth={8}
+                    style={{ marginTop: 8 }}
+                  />
+                ) : null}
+              </div>
+            ) : null}
+            {detail.problems.length > 0 ? (
+              <div style={{ marginTop: 20, fontSize: 14, color: token.colorText }}>
+                主观题数 <span style={{ fontWeight: 600 }}>{detail.problems.length}</span> · 满分{' '}
+                <span style={{ fontWeight: 600 }}>{exam?.total_score ?? '-'}</span>
+              </div>
+            ) : null}
+          </div>
+        </Col>
+      </Row>
+
+      {/* —— 学生表现表（白卡：搜索 + radio 筛选 + 本地表格） —— */}
+      <div style={{ ...cardStyle, marginBottom: 16 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: 12,
+          }}
+        >
+          <div style={{ fontSize: 16, fontWeight: 600, color: token.colorText }}>学生表现</div>
+          <Space wrap>
+            <Radio.Group
+              value={statusFilter}
+              onChange={(e) => onStatusFilterChange(e.target.value as StatusFilter)}
+            >
+              <Radio value="all">
+                全部{' '}
+                <Badge count={rows.length} color={token.colorPrimary} size="small" showZero />
+              </Radio>
+              <Radio value="submitted">
+                已提交{' '}
+                <Badge count={submittedCount} color={token.colorPrimary} size="small" showZero />
+              </Radio>
+              <Radio value="unsubmitted">
+                未提交{' '}
+                <Badge
+                  count={rows.length - submittedCount}
+                  color={token.colorPrimary}
+                  size="small"
+                  showZero
+                />
+              </Radio>
+            </Radio.Group>
+            <Input
+              allowClear
+              prefix={<SearchOutlined style={{ color: token.colorTextQuaternary }} />}
+              placeholder="搜索姓名 / 学号"
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              style={{ width: 220 }}
+            />
+          </Space>
+        </div>
+        <Table<StudentRow>
+          size="middle"
+          columns={columns}
+          dataSource={filtered}
+          rowKey="key"
+          pagination={{
+            current: page,
+            pageSize: TABLE_PAGE_SIZE,
+            onChange: setPage,
+            showSizeChanger: false,
+            showTotal: (t) => `共 ${t} 人`,
+          }}
+          locale={{
+            emptyText: rows.length === 0 ? detail.user_list_note || '暂无学生名单' : '无匹配学生',
+          }}
         />
-      )}
-
-      {/* —— 提交统计 —— */}
-      <div style={{ fontSize: 16, fontWeight: 600, color: token.colorText, margin: '16px 0 12px' }}>
-        提交统计
-      </div>
-      <div style={{ background: token.colorBgContainer, borderRadius: 12, padding: 24 }}>
-        <Space direction="vertical" size={8} style={{ display: 'flex' }}>
-          <StatsSummary title="统计摘要" data={detail.stats_basic} />
-          <StatsSummary title="分数分布" data={detail.stats_user} />
-        </Space>
       </div>
 
-      <Typography.Paragraph type="secondary" style={{ marginTop: 16 }}>
-        详情为只读展示；点「批改」之前系统对长江雨课堂零数据改动（全程只读）。
+      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+        详情为只读展示；点「一键导入」之前系统对长江雨课堂零数据改动（全程只读）。
       </Typography.Paragraph>
     </>
   ) : null
 
   return (
     <div style={{ padding: '24px 40px' }}>
-      {/* —— 返回考试列表（原 PageContainer onBack 职责） —— */}
+      {/* —— 返回考试列表 —— */}
       <div style={{ marginBottom: 12 }}>
         <a
           onClick={backToList}
@@ -263,66 +632,56 @@ export default function ExamDetailPage() {
         </a>
       </div>
 
-      {/* —— 考试头部白卡（条目卡视觉体系：胶囊标签 + 标题 + 大数字统计 + 元信息） —— */}
+      {/* —— 头部行：考试标题 + 时间区间灰字 + 右侧「一键导入」主蓝实心按钮 —— */}
       <div
         style={{
-          background: token.colorBgContainer,
-          borderRadius: 12,
-          padding: '20px 24px',
+          display: 'flex',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          gap: 16,
+          flexWrap: 'wrap',
           marginBottom: 16,
         }}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 16,
-            flexWrap: 'wrap',
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
-            <ExamKindPill text="考试" />
-            <span
-              style={{
-                fontSize: 18,
-                fontWeight: 600,
-                color: token.colorText,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {exam?.title ?? `考试${examId}`}
-            </span>
-          </div>
-          <Button
-            type="primary"
-            disabled={detail !== null && detail.problems.length === 0}
-            onClick={handleGrade}
+        <div style={{ minWidth: 0 }}>
+          <div
+            style={{
+              fontSize: 20,
+              fontWeight: 600,
+              color: token.colorText,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
           >
-            批改
-          </Button>
+            {exam?.title ?? `考试${examId}`}
+          </div>
+          {exam ? (
+            <div style={{ marginTop: 6, fontSize: 13, color: token.colorTextSecondary }}>
+              {fmtDateTime(exam.create_time)} ~{' '}
+              {exam.deadline ? fmtDateTime(exam.deadline) : '未设置'}
+            </div>
+          ) : null}
         </div>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 40,
-            marginTop: 16,
-            flexWrap: 'wrap',
-          }}
+        <Button
+          type="primary"
+          disabled={detail !== null && detail.problems.length === 0}
+          onClick={handleGrade}
         >
-          <StatNumber value={exam?.finished ?? null} label="已完成" />
-          <StatNumber value={exam?.unfinished ?? null} label="未完成" />
-          <StatNumber value={exam?.total_score ?? null} label="满分" />
-          <StatNumber value={detail !== null ? detail.problems.length : null} label="主观题数" />
-        </div>
-        <div style={{ marginTop: 12, fontSize: 13, color: token.colorTextSecondary }}>
-          发布时间：{fmtDateTime(exam?.create_time)} · 截止时间：
-          {exam?.deadline ? fmtDateTime(exam.deadline) : '未设置'}
-        </div>
+          一键导入
+        </Button>
       </div>
+
+      {/* —— 无主观题警示（透出后端 problems_note，解释按钮禁用原因） —— */}
+      {detail !== null && detail.problems.length === 0 ? (
+        <Alert
+          type="warning"
+          showIcon
+          message="该考试没有主观题，无法导入批改"
+          description={problemsNote || undefined}
+          style={{ marginBottom: 16 }}
+        />
+      ) : null}
 
       {detailBody}
     </div>

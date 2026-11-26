@@ -8,6 +8,7 @@ import type {
   YuketangCourse,
   YuketangExam,
   YuketangExamDetail,
+  YuketangGradable,
   YuketangImportProgress,
   YuketangImportStart,
   YuketangSession,
@@ -49,6 +50,16 @@ export function getYuketangExamDetail(
 ): Promise<YuketangExamDetail> {
   return get<YuketangExamDetail>(
     `/api/yuketang/exams/${examId}?classroom_id=${encodeURIComponent(String(classroomId))}`,
+  )
+}
+
+/** GET /api/yuketang/exams/{exam_id}/gradable?classroom_id=：可批改判定（轻端点，1 个雨课堂请求） */
+export function getYuketangExamGradable(
+  examId: number,
+  classroomId: number,
+): Promise<YuketangGradable> {
+  return get<YuketangGradable>(
+    `/api/yuketang/exams/${examId}/gradable?classroom_id=${encodeURIComponent(String(classroomId))}`,
   )
 }
 
