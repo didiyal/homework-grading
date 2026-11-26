@@ -10,10 +10,12 @@ import HomePage from './pages/HomePage'
 import YuketangPage from './pages/YuketangPage'
 import ExamListPage from './pages/yuketang/ExamListPage'
 import ExamDetailPage from './pages/yuketang/ExamDetailPage'
+import ExamPaperPage from './pages/yuketang/ExamPaperPage'
 import ImportProgressPage from './pages/yuketang/ImportProgressPage'
 import BatchListPage from './pages/BatchListPage'
 import UploadPage from './pages/UploadPage'
 import ContractPage from './pages/ContractPage'
+import BatchPaperPage from './pages/BatchPaperPage'
 import ProgressPage from './pages/ProgressPage'
 import ResultsPage from './pages/ResultsPage'
 import StatsPage from './pages/StatsPage'
@@ -61,6 +63,7 @@ const router = createBrowserRouter([
       { path: 'batches', element: <RoutedPage Component={BatchListPage} /> },
       { path: 'batches/:id/upload', element: <RoutedPage Component={UploadPage} /> },
       { path: 'batches/:id/contract', element: <RoutedPage Component={ContractPage} /> },
+      { path: 'batches/:id/paper', element: <RoutedPage Component={BatchPaperPage} /> },
       { path: 'batches/:id/progress', element: <RoutedPage Component={ProgressPage} /> },
       { path: 'batches/:id/results', element: <RoutedPage Component={ResultsPage} /> },
       { path: 'batches/:id/stats', element: <RoutedPage Component={StatsPage} /> },
@@ -72,6 +75,10 @@ const router = createBrowserRouter([
       {
         path: 'yuketang/classroom/:classroom_id/exam/:exam_id',
         element: <RoutedPage Component={ExamDetailPage} />,
+      },
+      {
+        path: 'yuketang/classroom/:classroom_id/exam/:exam_id/paper',
+        element: <RoutedPage Component={ExamPaperPage} />,
       },
       {
         path: 'yuketang/import/:batch_id',

@@ -38,11 +38,12 @@ S_OUT = "9999999999"  # 名单外 sid（FR-07 extra）
 
 
 # ---------- 素材现场生成（真实字节，风格同 test_batch_flow） ----------
-def _docx_bytes(text: str) -> bytes:
+def _docx_bytes(text: str | list[str]) -> bytes:
     from docx import Document
 
     doc = Document()
-    doc.add_paragraph(text)
+    for paragraph in [text] if isinstance(text, str) else text:
+        doc.add_paragraph(paragraph)
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
@@ -171,6 +172,114 @@ class TestBatchesList:
         counts = {r["batch_id"]: r["students_count"] for r in rows}
         assert counts[b1.id] == 3
         assert counts[b2.id] == 0
+
+
+# ---------- GET /api/batches/{id}/assignment-content（P-041 作业要求预览） ----------
+class TestAssignmentContent:
+    def test_manual_docx_paragraphs_and_batch_source(self, client):
+        """手动 DOCX 批次：逐段返回纯文本；批次详情透出 manual 与空雨课堂 ID。"""
+        resp = client.post(
+            "/api/uploads/assignment",
+            files={
+                "file": (
+                    "assignment.docx",
+                    io.BytesIO(_docx_bytes(["第一段：完成实验", "第二段：提交报告"])),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        batch_id = resp.json()["batch_id"]
+
+        detail = client.get(f"/api/batches/{batch_id}").json()
+        assert detail["source"] == "manual"
+        assert detail["yuketang_classroom_id"] is None
+        assert detail["yuketang_exam_id"] is None
+
+        resp = client.get(f"/api/batches/{batch_id}/assignment-content")
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == {
+            "ok": True,
+            "paragraphs": ["第一段：完成实验", "第二段：提交报告"],
+            "truncated": False,
+        }
+
+    def test_missing_assignment_returns_404(self, client, db, tmp_path):
+        """无路径与路径有值但磁盘无文件两种情形都返回统一 404 与前端提示。"""
+        no_path = Batch(name="无作业要求")
+        missing_file = Batch(
+            name="文件已丢失",
+            assignment_file_path="uploads/999999/assignment.docx",
+        )
+        db.add_all([no_path, missing_file])
+        db.commit()
+        assert not (tmp_path / missing_file.assignment_file_path).exists()
+
+        for batch in (no_path, missing_file):
+            resp = client.get(f"/api/batches/{batch.id}/assignment-content")
+            assert resp.status_code == 404
+            assert resp.json()["code"] == "assignment_not_found"
+            assert resp.json()["message"] == "该批次无作业要求材料"
+
+    def test_yuketang_batch_uses_same_endpoint(self, client, db, tmp_path):
+        """雨课堂导入批次同样可读自动生成的 assignment.docx，并透出分流所需 ID。"""
+        batch = Batch(
+            name="雨课堂实验一",
+            source="yuketang",
+            yuketang_classroom_id=910001,
+            yuketang_exam_id=920001,
+        )
+        db.add(batch)
+        db.flush()
+        rel_path = f"uploads/{batch.id}/assignment.docx"
+        path = tmp_path / rel_path
+        path.parent.mkdir(parents=True)
+        path.write_bytes(_docx_bytes(["雨课堂题目一", "雨课堂题目二"]))
+        batch.assignment_file_path = rel_path
+        db.commit()
+
+        detail = client.get(f"/api/batches/{batch.id}").json()
+        assert detail["source"] == "yuketang"
+        assert detail["yuketang_classroom_id"] == 910001
+        assert detail["yuketang_exam_id"] == 920001
+
+        resp = client.get(f"/api/batches/{batch.id}/assignment-content")
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["paragraphs"] == ["雨课堂题目一", "雨课堂题目二"]
+        assert resp.json()["truncated"] is False
+
+    def test_paragraph_limit_sets_truncated(self, client, db, tmp_path):
+        """第 501 个非空段不再返回，truncated=true。"""
+        batch = Batch(name="超长段落文档")
+        db.add(batch)
+        db.flush()
+        rel_path = f"uploads/{batch.id}/assignment.docx"
+        path = tmp_path / rel_path
+        path.parent.mkdir(parents=True)
+        path.write_bytes(_docx_bytes([f"段落{i}" for i in range(501)]))
+        batch.assignment_file_path = rel_path
+        db.commit()
+
+        body = client.get(f"/api/batches/{batch.id}/assignment-content").json()
+        assert len(body["paragraphs"]) == 500
+        assert body["paragraphs"][-1] == "段落499"
+        assert body["truncated"] is True
+
+    def test_character_limit_cuts_paragraph(self, client, db, tmp_path):
+        """总字符达到 50000 即截断，响应体大小有硬上限。"""
+        batch = Batch(name="超长字符文档")
+        db.add(batch)
+        db.flush()
+        rel_path = f"uploads/{batch.id}/assignment.docx"
+        path = tmp_path / rel_path
+        path.parent.mkdir(parents=True)
+        path.write_bytes(_docx_bytes("测" * 50001))
+        batch.assignment_file_path = rel_path
+        db.commit()
+
+        body = client.get(f"/api/batches/{batch.id}/assignment-content").json()
+        assert body["paragraphs"] == ["测" * 50000]
+        assert body["truncated"] is True
 
 
 # ---------- DELETE /api/batches/{id}（删除） ----------

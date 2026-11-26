@@ -154,8 +154,18 @@ def get_exam_detail(
         else:
             user_list_note = "无主观题，无学生名单"
 
-    # 合并：submit_time/score 以 subj_user_list 为准；stats_user 多出的 = 未提交
-    merged: list[dict] = [u.model_dump() for u in subj_list]
+    # 合并：submit_time/score 以 subj_user_list 为准；stats_user 多出的 = 未提交。
+    # 学院/行政班仅存在于 stats_user 行：已提交者按 user_id 回填，未提交补行直接透传；
+    # 摘要形态无 stats_user_rows 时，SubjectUser 模型的两个默认 None 会保留在响应里。
+    stats_by_id = {row.user_id: row for row in stats_user_rows}
+    merged: list[dict] = []
+    for user in subj_list:
+        item = user.model_dump()
+        stats_row = stats_by_id.get(user.user_id)
+        if stats_row is not None:
+            item["department_name"] = stats_row.department_name
+            item["tradition_class_name"] = stats_row.tradition_class_name
+        merged.append(item)
     if stats_user_rows:
         subj_ids = {u.user_id for u in subj_list}
         for row in stats_user_rows:
@@ -164,6 +174,8 @@ def get_exam_detail(
                     "user_id": row.user_id,
                     "name": row.name or "",
                     "number": row.number,
+                    "department_name": row.department_name,
+                    "tradition_class_name": row.tradition_class_name,
                     "submit_time": None,
                     "score": None,
                     "rid": None,

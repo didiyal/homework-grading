@@ -482,12 +482,18 @@ def test_exam_detail_merges_full_class(client, db, monkeypatch, api_module):
     assert by_id[940001]["score"] == -1
     assert by_id[940001]["submit_time"] == "2026-10-09 23:57:48"
     assert by_id[940002]["score"] == 92
+    # P-041：已提交合并行也要回填 stats_user 的学院/行政班（此前只在补行易漏）
+    for user_id in (940001, 940002):
+        assert by_id[user_id]["department_name"] == "计算机学院"
+        assert by_id[user_id]["tradition_class_name"] == "24计科1班"
     # 未提交行：submit_time=None, score=None（stats_user 的 0.0 不可信被丢弃）
     unsub = by_id[940099]
     assert unsub["submit_time"] is None
     assert unsub["score"] is None
     assert unsub["name"] == "测试学生未提交"
     assert unsub["number"] == "202400000099"
+    assert unsub["department_name"] == "计算机学院"
+    assert unsub["tradition_class_name"] == "24计科1班"
     # total_count 透传（count=80 → total_count=80）
     assert body["stats_user"]["total_count"] == 80
     assert body["user_list_note"] == ""
@@ -518,6 +524,11 @@ def test_exam_detail_summary_form_keeps_intact(client, db, monkeypatch, api_modu
     body = r.json()
     # 摘要形态：user_list 只有 subj 的 2 行，不合并；stats_user 原样保留
     assert len(body["user_list"]) == 2
+    # 摘要形态没有 stats_user 行可合并：subj_user_list 独有行的两字段显式为 None
+    assert all(
+        user["department_name"] is None and user["tradition_class_name"] is None
+        for user in body["user_list"]
+    )
     assert body["stats_user"]["done_users_count"] == 70
     assert body["stats_user"]["objective_problem_count"] == 10
     assert "total_count" not in body["stats_user"]

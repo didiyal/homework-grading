@@ -4,6 +4,7 @@
  */
 import { del, downloadFile, get, patch, post } from './client'
 import type {
+  AssignmentContent,
   Batch,
   BatchDetail,
   BatchStatus,
@@ -25,6 +26,11 @@ export async function getBatchList(status?: BatchStatus): Promise<Batch[]> {
 /** GET /api/batches/{id}：批次概览（名称/状态/三材料） */
 export function getBatch(id: string | number): Promise<BatchDetail> {
   return get<BatchDetail>(`/api/batches/${id}`)
+}
+
+/** GET /api/batches/{id}/assignment-content：作业要求 DOCX 纯文本段落 */
+export function getBatchAssignmentContent(id: string | number): Promise<AssignmentContent> {
+  return get<AssignmentContent>(`/api/batches/${id}/assignment-content`)
 }
 
 /** PATCH /api/batches/{id}：重命名（后端空/超长名回 400 invalid_batch_name） */

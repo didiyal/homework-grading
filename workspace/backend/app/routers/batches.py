@@ -26,9 +26,13 @@ from app.errors import AppError
 from app.models import Batch, Student
 from app.repo import get_batch_or_404
 from app.services.grading_runner import read_progress, start_batch
-from app.services.storage import delete_batch_files
+from app.services.storage import delete_batch_files, resolve_data_path
 
 router = APIRouter(prefix="/api/batches", tags=["batches"])
+
+# 作业要求 DOCX 文本预览上限：防止异常文档占满内存或撑爆响应。
+_MAX_ASSIGNMENT_PARAGRAPHS = 500
+_MAX_ASSIGNMENT_CHARS = 50000
 
 # 门闩检查项：Batch 字段 → 中文材料名（缺哪项报哪项）
 _GATE_ITEMS: list[tuple[str, str]] = [
@@ -133,9 +137,65 @@ def get_batch(batch_id: int, db: Session = Depends(get_db)) -> dict:
         "batch_id": batch.id,
         "name": batch.name,
         "status": batch.status,
+        "source": batch.source,
+        "yuketang_classroom_id": batch.yuketang_classroom_id,
+        "yuketang_exam_id": batch.yuketang_exam_id,
         "materials": _materials_dict(batch),
         "created_at": batch.created_at.isoformat() if batch.created_at else None,
     }
+
+
+@router.get("/{batch_id}/assignment-content")
+def get_assignment_content(batch_id: int, db: Session = Depends(get_db)) -> dict:
+    """读取批次作业要求 DOCX 的纯文本段落（契约页「打开试卷」只读预览）。
+
+    手动批次与雨课堂导入批次共用此端点；无材料记录或磁盘文件均返回 404。
+    非空段落最多 500 段、合计最多 50000 字，超出时截断并置 truncated=true。
+    """
+    from docx import Document
+
+    batch = get_batch_or_404(db, batch_id)
+    if not batch.assignment_file_path:
+        raise AppError("assignment_not_found", "该批次无作业要求材料", status_code=404)
+
+    path = resolve_data_path(batch.assignment_file_path)
+    if not path.is_file():
+        raise AppError("assignment_not_found", "该批次无作业要求材料", status_code=404)
+    if path.suffix.lower() != ".docx":
+        raise AppError(
+            "assignment_preview_unsupported",
+            "当前仅支持预览 DOCX 格式的作业要求",
+            status_code=415,
+        )
+
+    try:
+        document = Document(path)
+    except Exception as exc:  # noqa: BLE001  损坏/非标准 DOCX 统一转成可读业务错误
+        raise AppError(
+            "assignment_content_invalid",
+            "作业要求 DOCX 无法解析，请重新上传有效文件",
+            status_code=422,
+        ) from exc
+
+    paragraphs: list[str] = []
+    total_chars = 0
+    truncated = False
+    for paragraph in document.paragraphs:
+        text = paragraph.text.strip()
+        if not text:
+            continue
+        if len(paragraphs) >= _MAX_ASSIGNMENT_PARAGRAPHS or total_chars >= _MAX_ASSIGNMENT_CHARS:
+            truncated = True
+            break
+        remaining = _MAX_ASSIGNMENT_CHARS - total_chars
+        if len(text) > remaining:
+            paragraphs.append(text[:remaining])
+            truncated = True
+            break
+        paragraphs.append(text)
+        total_chars += len(text)
+
+    return {"ok": True, "paragraphs": paragraphs, "truncated": truncated}
 
 
 @router.patch("/{batch_id}")

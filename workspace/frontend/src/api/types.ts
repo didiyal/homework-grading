@@ -26,12 +26,23 @@ export interface BatchDetail {
   batch_id: number
   name: string
   status: BatchStatus | null
+  /** 批次来源与雨课堂原试卷定位信息（契约页「打开试卷」分流用） */
+  source: 'manual' | 'yuketang' | string
+  yuketang_classroom_id: number | null
+  yuketang_exam_id: number | null
   materials: {
     assignment: boolean
     submissions: boolean
     roster: boolean
   }
   created_at: string | null
+}
+
+/** GET /api/batches/{id}/assignment-content：作业要求 DOCX 纯文本预览 */
+export interface AssignmentContent {
+  ok: true
+  paragraphs: string[]
+  truncated: boolean
 }
 
 /** 契约表单入参（PUT /api/contracts/{id} body） */
@@ -296,7 +307,7 @@ export interface YuketangProblem {
   content: {
     ProblemID: number
     Type: string | null
-    /** 考题 HTML（展示前由前端转纯文本，不直接渲染 HTML） */
+    /** 考题 HTML（试卷页通过无权限 sandbox iframe 隔离渲染） */
     Body: string | null
   }
 }
@@ -306,6 +317,9 @@ export interface YuketangSubjectUser {
   user_id: number
   name: string
   number: string | null
+  /** detail 聚合从 stats_user 回填；摘要形态无对应行时为 null */
+  department_name: string | null
+  tradition_class_name: string | null
   submit_time: string | null
   score: number | null
   rid: number | null
@@ -321,6 +335,8 @@ export interface YuketangExamDetail {
   exam_id: number
   classroom_id: number
   problems: YuketangProblem[]
+  /** 题目列表降级说明（正常时为空字符串） */
+  problems_note: string
   /** 学生提交名单（第一主观题；无主观题/取数失败为空数组） */
   user_list: YuketangSubjectUser[]
   /** user_list 降级说明（正常时为空字符串） */

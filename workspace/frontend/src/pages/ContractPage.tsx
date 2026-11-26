@@ -38,6 +38,7 @@ import {
   Tag,
   Typography,
 } from 'antd'
+import { FileTextOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import {
   PageContainer,
@@ -52,9 +53,10 @@ import { useNavigate, useParams } from 'react-router-dom'
 import StepBar from '../components/StepBar'
 import PageState from '../components/PageState'
 import { confirmContract, getContract, putContract } from '../api/contracts'
+import { getBatch } from '../api/batches'
 import { useBatchStatus } from '../hooks/useBatchStatus'
 import { errText } from '../shared/errorMessage'
-import type { Contract, DimensionOverride, DimensionSpec } from '../api/types'
+import type { BatchDetail, Contract, DimensionOverride, DimensionSpec } from '../api/types'
 
 /** 契约表单值（三步合并后的总表单值） */
 interface ContractFormValues {
@@ -129,6 +131,8 @@ export default function ContractPage() {
   const [loadError, setLoadError] = useState<string | null>(null)
   // GET 回显的契约（表单初值 + 已保存提示）
   const [contract, setContract] = useState<Contract | null>(null)
+  // 批次来源与雨课堂 ID：「打开试卷」据此分流到雨课堂原卷或本地 DOCX 文本页
+  const [batch, setBatch] = useState<BatchDetail | null>(null)
   // PUT 返回的合并结果（第 2/3 步预览数据源）
   const [merged, setMerged] = useState<Contract | null>(null)
   // PUT ~10s LLM 调用进行中（严禁重复提交）
@@ -142,13 +146,14 @@ export default function ContractPage() {
   // 批次状态（StepBar done 全步可点判定用；拉取失败不影响主流程）
   const { status: batchStatus } = useBatchStatus(id)
 
-  /** 拉契约（回显 + 已确认态）；失败进 loadError（error 态「重试」复调本函数） */
+  /** 并行拉契约与批次概览；失败进 loadError（error 态「重试」复调本函数） */
   const loadContract = useCallback(async () => {
     setLoading(true)
     setLoadError(null)
     try {
-      const data = await getContract(id)
+      const [data, batchData] = await Promise.all([getContract(id), getBatch(id)])
       setContract(data)
+      setBatch(batchData)
       if (data.confirmed_by_teacher) setConfirmed(true)
     } catch (err) {
       setLoadError(errText(err, '加载契约失败'))
@@ -160,6 +165,23 @@ export default function ContractPage() {
   useEffect(() => {
     void loadContract()
   }, [loadContract])
+
+  /** 雨课堂批次看原试卷（含图）；手动批次或缺雨课堂 ID 时看本地 assignment.docx 文本。 */
+  const openPaper = () => {
+    if (!batch) {
+      message.warning('批次信息尚未加载，请稍后重试')
+      return
+    }
+    const classroomId = batch.yuketang_classroom_id
+    const examId = batch.yuketang_exam_id
+    if (batch.source === 'yuketang' && classroomId !== null && examId !== null) {
+      navigate(`/yuketang/classroom/${classroomId}/exam/${examId}/paper`, {
+        state: { examTitle: batch.name },
+      })
+      return
+    }
+    navigate(`/batches/${batch.batch_id}/paper`)
+  }
 
   if (loading) {
     return <PageState title="契约配置" state="loading" spinnerTip="正在加载契约…" />
@@ -196,6 +218,9 @@ export default function ContractPage() {
             </Button>,
             <Button key="edit" onClick={() => setConfirmed(false)}>
               重新配置契约
+            </Button>,
+            <Button key="paper" icon={<FileTextOutlined />} onClick={openPaper}>
+              打开试卷
             </Button>,
           ]}
         />
@@ -243,7 +268,16 @@ export default function ContractPage() {
     ) / 10
 
   return (
-    <PageContainer header={{ title: '契约配置' }}>
+    <PageContainer
+      header={{
+        title: '契约配置',
+        extra: (
+          <Button icon={<FileTextOutlined />} onClick={openPaper}>
+            打开试卷
+          </Button>
+        ),
+      }}
+    >
       <StepBar batchId={id} current="contract" status={batchStatus} />
 
       {contract?.merged_policy && !merged ? (

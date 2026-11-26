@@ -31,6 +31,7 @@ import {
   Space,
   Table,
   theme,
+  Tooltip,
   Typography,
 } from 'antd'
 import { ArrowLeftOutlined, SearchOutlined } from '@ant-design/icons'
@@ -255,6 +256,13 @@ export default function ExamDetailPage() {
     })
   }
 
+  const handleViewPaper = () => {
+    if (classroomId === null || examId === null || !detail || detail.problems.length === 0) return
+    navigate(`/yuketang/classroom/${classroomId}/exam/${examId}/paper`, {
+      state: { examTitle: exam?.title ?? `考试${examId}`, problems: detail.problems },
+    })
+  }
+
   // ---- 学生表现表（本地数据 + 本地过滤） ----
   const rows = useMemo<StudentRow[]>(() => {
     const list = detail?.user_list ?? []
@@ -337,11 +345,8 @@ export default function ExamDetailPage() {
   const objectiveCount = detail ? numOf(detail.stats_user, 'objective_problem_count') : null
   const correctRate = detail ? numOf(detail.stats_user, 'objective_user_correct_rate') : null
 
-  // 题目列表降级文案（后端聚合层 problems_note：字段未收录进 types，局部断言读取）
-  const problemsNote =
-    detail !== null
-      ? ((detail as YuketangExamDetail & { problems_note?: string | null }).problems_note ?? null)
-      : null
+  // 题目列表降级文案（后端聚合层 problems_note）
+  const problemsNote = detail?.problems_note ?? null
 
   const columns: ColumnsType<StudentRow> = [
     {
@@ -357,6 +362,18 @@ export default function ExamDetailPage() {
     },
     { title: '姓名', dataIndex: 'name', render: (v: string) => v || '—' },
     { title: '学号', dataIndex: 'number', render: (v: string | null) => v || '—' },
+    {
+      title: '学院',
+      dataIndex: 'department_name',
+      width: 150,
+      render: (v: string | null) => v || '—',
+    },
+    {
+      title: '行政班',
+      dataIndex: 'tradition_class_name',
+      width: 140,
+      render: (v: string | null) => v || '—',
+    },
     {
       title: '提交时间',
       dataIndex: 'submit_time',
@@ -488,6 +505,19 @@ export default function ExamDetailPage() {
                 </>
               ) : null}
             </div>
+            <div style={{ marginTop: 20, textAlign: 'center' }}>
+              <Tooltip title={detail.problems.length === 0 ? '该考试没有主观题，暂无可查看的试卷内容' : ''}>
+                <span>
+                  <Button
+                    type="primary"
+                    disabled={detail.problems.length === 0}
+                    onClick={handleViewPaper}
+                  >
+                    查看试卷
+                  </Button>
+                </span>
+              </Tooltip>
+            </div>
           </div>
         </Col>
         <Col xs={24} lg={12} style={{ marginBottom: 16 }}>
@@ -594,6 +624,7 @@ export default function ExamDetailPage() {
           columns={columns}
           dataSource={filtered}
           rowKey="key"
+          scroll={{ x: 1000 }}
           pagination={{
             current: page,
             pageSize: TABLE_PAGE_SIZE,

@@ -91,11 +91,17 @@ class SubjectProblem(_IgnoreExtra):
 
 
 class SubjectUser(_IgnoreExtra):
-    """提交名单行：number=学号；score=-1 未批改。"""
+    """提交名单行：number=学号；score=-1 未批改。
+
+    学院/行政班由 detail 聚合从同 user_id 的 stats_user 行回填；摘要形态没有
+    stats_user 全班行可合并时保持 None，响应字段形状始终一致。
+    """
 
     user_id: int
     name: str
     number: str | None = None
+    department_name: str | None = None
+    tradition_class_name: str | None = None
     submit_time: str | None = None
     score: float | None = None
     rid: int | None = None
