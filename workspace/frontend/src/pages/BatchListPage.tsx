@@ -39,6 +39,31 @@ function StatusTag({ status }: { status: Batch['status'] }) {
   return <Tag color={meta.color}>{meta.text}</Tag>
 }
 
+/**
+ * 批次名点击的落地页：按批次当前阶段智能跳转，不再一律回上传页。
+ * - running/interrupted → 进度页（看实时批改/中断原因）
+ * - done/failed         → 结果页（看分数与失败行）
+ * - pending             → 材料齐则契约页（雨课堂导入/已上传完），否则上传页
+ */
+function batchLandingPath(batch: Batch): string {
+  const base = `/batches/${batch.batch_id}`
+  switch (batch.status) {
+    case 'running':
+    case 'interrupted':
+      return `${base}/progress`
+    case 'done':
+    case 'failed':
+      return `${base}/results`
+    case 'pending': {
+      const ready =
+        batch.materials?.assignment && batch.materials?.submissions && batch.materials?.roster
+      return ready ? `${base}/contract` : `${base}/upload`
+    }
+    default:
+      return `${base}/upload`
+  }
+}
+
 /** 三材料勾选图标：齐=绿勾，缺=灰叉（tooltip 说明） */
 function MaterialIcons({ batch }: { batch: Batch }) {
   const items: { key: keyof Batch['materials']; label: string }[] = [
@@ -103,7 +128,7 @@ export default function BatchListPage() {
       title: '名称',
       dataIndex: 'name',
       render: (_, record) => (
-        <a onClick={() => navigate(`/batches/${record.batch_id}/upload`)}>{record.name}</a>
+        <a onClick={() => navigate(batchLandingPath(record))}>{record.name}</a>
       ),
     },
     {
