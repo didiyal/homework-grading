@@ -2,13 +2,12 @@
  * 五段流程 Steps 共享组件（frontend-design.md §1/§6）：
  * 上传 → 契约 → 批改 → 改分 → 统计。
  *
- * v2（2026-11-19 用户反馈增强）：
- * - **可点跳转**：前序步骤始终可点；批次 done 时全步可点（含统计导出——
- *   完成批次的五段都算「已到达」）。点击层由 rc-steps 提供（onChange 存在时
- *   container 加 role=button/cursor:pointer），本组件只定「允许跳」的规则；
- * - **完成态标色区分**：finish 步骤标题 = success 色 + 主色图标（与 wait 灰、
- *   process 蓝加粗形成三态色觉区分，用户可辨识「哪些能点」）。
- *   靠 items[].title 传自定义节点实现，不改 antd 全局样式。
+ * 可点规则（2026-11-30 用户反馈：步骤条点不动、无法去后续阶段）：
+ * - 前序步骤始终可回跳；
+ * - running/interrupted 批次：开放到「批改」进度页（看实时进度/中断原因）；
+ * - done/failed 批次：全步可点（结果/改分/统计都有数据可看，failed 也能回看失败行）；
+ * - pending 批次：仅前序可回跳（后续阶段尚无数据）。
+ * 各目标页自身保留数据缺失时的空态/提示，不依赖步骤条拦截。
  */
 import { Steps } from 'antd'
 import { useNavigate } from 'react-router-dom'
@@ -28,36 +27,41 @@ const STEP_PATH: Record<FlowStep, (id: string) => string> = {
 
 const STEP_TITLES = ['上传材料', '契约配置', '批改', '改分', '统计导出']
 
+/** 各批次状态下允许到达的最大步骤序号（前序步骤不受限）。 */
+const MAX_REACHED: Record<string, number> = {
+  pending: 1,      // 到契约（材料齐即可配契约；未齐时契约页自身有提示）
+  running: 2,      // 到批改进度页
+  interrupted: 2,
+  failed: 4,       // 可回看结果/失败行
+  done: 4,
+}
+
 interface StepBarProps {
   batchId: string | number
   current: FlowStep
-  /** 批次状态（pending/running/done/interrupted/failed）——done 时全步可点 */
+  /** 批次状态（pending/running/done/interrupted/failed） */
   status?: string | null
 }
 
 export default function StepBar({ batchId, current, status }: StepBarProps) {
   const navigate = useNavigate()
   const idx = STEP_ORDER.indexOf(current)
-  const allReached = status === 'done'
+  const maxReached = MAX_REACHED[status ?? ''] ?? 1
 
   return (
     <Steps
       size="small"
       current={idx}
       onChange={(next) => {
-        // 跳转规则：前序步骤可回跳；done 批次全步可点（已完成步骤间自由回看）。
-        // 当前步点击被 rc-steps 自然忽略（current !== next 才回调）。
-        const reachable = next < idx || (allReached && next !== idx)
+        // 前序步骤可回跳；后续步骤不超过该批次状态允许的最大阶段。
+        const reachable = next < idx || (next !== idx && next <= maxReached)
         if (reachable) {
           navigate(STEP_PATH[STEP_ORDER[next]](String(batchId)))
         }
       }}
       items={STEP_TITLES.map((title, i) => {
-        // 完成态标色区分（2026-11-19）：finish = success 色标题；
-        // 当前 = 默认 process 蓝加粗；未到 = 默认灰。
-        // 可点步骤（前序或 done 批次）title 用主色，暗示「可点跳转」。
         const isFinish = i < idx
-        const isClickable = isFinish || (allReached && i !== idx)
+        const isClickable = isFinish || (i !== idx && i <= maxReached)
         return {
           title: isFinish ? (
             <span style={{ color: '#389e0d' }}>{title}</span>
@@ -72,3 +76,4 @@ export default function StepBar({ batchId, current, status }: StepBarProps) {
     />
   )
 }
+
