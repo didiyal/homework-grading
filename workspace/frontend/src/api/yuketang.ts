@@ -9,7 +9,8 @@ import type {
   YuketangExam,
   YuketangExamDetail,
   YuketangExamPaper,
-  YuketangGradable,
+  YuketangExamsGradable,
+  YuketangGradableItem,
   YuketangImportProgress,
   YuketangImportStart,
   YuketangSession,
@@ -54,14 +55,19 @@ export function getYuketangExamDetail(
   )
 }
 
-/** GET /api/yuketang/exams/{exam_id}/gradable?classroom_id=：可批改判定（轻端点，1 个雨课堂请求） */
-export function getYuketangExamGradable(
-  examId: number,
+/**
+ * GET /api/yuketang/classes/{classroom_id}/exams/gradable：全班考试可批改批量判定（P-043）。
+ * 一次返回全班 results（后端逐场串行 + 进程内 TTL 缓存）；force=true 带 ?force=1 跳缓存强刷。
+ */
+export async function getYuketangExamsGradable(
   classroomId: number,
-): Promise<YuketangGradable> {
-  return get<YuketangGradable>(
-    `/api/yuketang/exams/${examId}/gradable?classroom_id=${encodeURIComponent(String(classroomId))}`,
+  force = false,
+): Promise<YuketangGradableItem[]> {
+  const suffix = force ? '?force=1' : ''
+  const data = await get<YuketangExamsGradable>(
+    `/api/yuketang/classes/${classroomId}/exams/gradable${suffix}`,
   )
+  return data.results
 }
 
 /**

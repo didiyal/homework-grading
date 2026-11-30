@@ -3,14 +3,18 @@
 - 会话三件套：GET /session（状态快照，**零凭证字段回传**）/ POST /connect
   （发起扫码中转，409 冲突门）/ DELETE /session（断开清行）；
 - 数据两件套：GET /classes（课程班级树）、GET /classes/{classroom_id}/exams
-  （teach_log 过滤 type=5 试卷）、GET /exams/{exam_id}（详情聚合，只读 GET，
-  P-040 起含 user_list 学生名单）、GET /exams/{exam_id}/gradable（可批改判定，
-  只调 subj_problem_list 1 个请求）、GET /exams/{exam_id}/paper（P-042 试卷预览
-  轻端点，只调 subj_problem_list 1 个请求，无全班 stats 分页）；
+  （teach_log 过滤 type=5 试卷）、GET /classes/{classroom_id}/exams/gradable
+  （P-043 全班可批改批量判定 + 进程内 TTL 缓存）、GET /exams/{exam_id}（详情聚合，
+  只读 GET，P-040 起含 user_list 学生名单）、GET /exams/{exam_id}/gradable（单场
+  可批改判定，只调 subj_problem_list 1 个请求）、GET /exams/{exam_id}/paper
+  （P-042 试卷预览轻端点，只调 subj_problem_list 1 个请求，无全班 stats 分页）；
 - 错误统一走 AppError（yuketang_session_expired 401 / yuketang_not_connected 400 /
   yuketang_connecting 409 / yuketang_already_connected 409）。
 """
 from __future__ import annotations
+
+import threading
+import time
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
@@ -23,6 +27,23 @@ from app.integrations.yuketang import importer
 from app.integrations.yuketang.client import YuketangClient
 
 router = APIRouter(prefix="/api/yuketang", tags=["yuketang"])
+
+# ======================================================================
+# P-043：全班可批改判定的进程内 TTL 缓存（classroom_id → 判定结果）
+# ======================================================================
+# 「考试是否含主观题」是低频变化数据（发布后基本不变），TTL 10 分钟；
+# 命中缓存直接返回不打雨课堂，刷新页面不再逐场串行重判（11 场 ×0.3s ≈ 3.3s）。
+# 仅单 worker 部署生效：uvicorn --workers 1 是项目硬约束（importer 进程内
+# 防双开同样依赖），多 worker 下各进程各持一份缓存、行为退化为偶发重判但不出错。
+_GRADABLE_TTL_SECONDS = 10 * 60
+_GRADABLE_CACHE: dict[int, dict] = {}
+_GRADABLE_CACHE_LOCK = threading.Lock()
+
+
+def _reset_gradable_cache() -> None:
+    """测试隔离用：清空进程内判定缓存。"""
+    with _GRADABLE_CACHE_LOCK:
+        _GRADABLE_CACHE.clear()
 
 
 def _client(db: Session) -> YuketangClient:
@@ -91,6 +112,59 @@ def get_classroom_exams(classroom_id: int, db: Session = Depends(get_db)) -> dic
             for a in papers
         ],
     }
+
+
+@router.get("/classes/{classroom_id}/exams/gradable")
+def get_classroom_exams_gradable(
+    classroom_id: int,
+    force: int = Query(0, description="1=跳过进程内缓存强制重判（前端「刷新」按钮用）"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """全班考试「可批改」批量判定（P-043，替代前端逐场串行调单场端点）。
+
+    一次 teach_log 取该班全部 type=5 活动，逐场调 subj_problem_list 判定，
+    整体返回 results——前端一次 setState 渲染，消除「批改/暂不支持一场场蹦」。
+    逐场调用**保持 client 自带 0.3s 串行间隔**（不并发轰雨课堂）。
+
+    口径与考试列表/前端 openExam 一致：exam_id 用 courseware_id，缺失才回退
+    活动 id；单场失败（AppError/无主观题 500）不炸整体，该场记
+    gradable=false, subjective_count=0。
+
+    进程内 TTL 缓存（key=classroom_id，TTL 10 分钟）：命中直接返回、不打
+    雨课堂；force=1 跳过重判。**仅单 worker 部署生效**——uvicorn --workers 1
+    是项目硬约束（importer 进程内防双开同样依赖），多 worker 下退化为各进程
+    各判一次，不出错。teach_log 本身失败（会话失效等）照常抛 AppError：
+    无班级活动可判，前端保持禁用态并保留其 sessionStorage 旧缓存。
+    """
+    now = time.monotonic()
+    if force != 1:
+        with _GRADABLE_CACHE_LOCK:
+            entry = _GRADABLE_CACHE.get(classroom_id)
+        if entry is not None and now - entry["fetched_at"] < _GRADABLE_TTL_SECONDS:
+            return {"ok": True, "results": entry["results"]}
+
+    with _client(db) as client:
+        activities = ykt_api.teach_log(client, classroom_id)
+        papers = [a for a in activities if a.type == 5]
+        results: list[dict] = []
+        for act in papers:
+            exam_id = act.courseware_id if act.courseware_id is not None else act.id
+            try:
+                problems = ykt_api.subj_problem_list(client, classroom_id, exam_id)
+            except AppError:
+                # 无主观题考试雨课堂 500 / 取数失败：与单场 gradable 端点同口径降级
+                results.append({
+                    "exam_id": exam_id, "gradable": False, "subjective_count": 0,
+                })
+            else:
+                count = len(problems)
+                results.append({
+                    "exam_id": exam_id, "gradable": count > 0, "subjective_count": count,
+                })
+
+    with _GRADABLE_CACHE_LOCK:
+        _GRADABLE_CACHE[classroom_id] = {"fetched_at": now, "results": results}
+    return {"ok": True, "results": results}
 
 
 @router.get("/exams/{exam_id}")

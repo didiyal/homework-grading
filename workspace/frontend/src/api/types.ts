@@ -346,11 +346,21 @@ export interface YuketangExamDetail {
   stats_user: Record<string, unknown>
 }
 
-/** 可批改判定：GET /api/yuketang/exams/{exam_id}/gradable?classroom_id=（轻端点） */
-export interface YuketangGradable {
-  ok: true
+/** 单场可批改判定行（全班批量判定 results[] 元素；exam_id 口径 = courseware_id ?? 活动 id） */
+export interface YuketangGradableItem {
+  exam_id: number
   gradable: boolean
   subjective_count: number
+}
+
+/**
+ * 全班考试可批改批量判定：GET /api/yuketang/classes/{classroom_id}/exams/gradable（P-043）。
+ * 后端逐场串行调 subj_problem_list（0.3s 间隔），一次返回全班结果；
+ * 单场失败降级为 gradable=false 不炸整体；后端进程内缓存 TTL 10 分钟，force=1 强刷。
+ */
+export interface YuketangExamsGradable {
+  ok: true
+  results: YuketangGradableItem[]
 }
 
 /**

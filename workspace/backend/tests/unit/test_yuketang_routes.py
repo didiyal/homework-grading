@@ -8,6 +8,8 @@
 - POST /connect 冲突门（already_connected 409 / connecting 409）；
 - DELETE /session 断开清行；
 - GET /classes、/classes/{id}/exams（type=5 过滤 + 字段投影）、
+  /classes/{id}/exams/gradable（P-043 全班批量判定：混合结果/单场失败降级/
+  TTL 缓存命中/force=1 强刷/无试卷空 results）、
   /exams/{id}（详情聚合 + stats 失败降级）、
   /exams/{id}/gradable（P-040 可批改判定：有主观题/空/AppError 三分支）、
   /exams/{id}/paper（P-042 试卷预览轻端点：有题只发 1 个雨课堂请求/无主观题降级/422）、
@@ -32,9 +34,13 @@ from tests.unit.ykt_common import (
 
 @pytest.fixture(autouse=True)
 def _clean_state():
+    from app.routers.yuketang import _reset_gradable_cache
+
     auth._reset_state()
+    _reset_gradable_cache()
     yield
     auth._reset_state()
+    _reset_gradable_cache()
 
 
 @pytest.fixture()
@@ -611,3 +617,199 @@ def test_exam_detail_summary_form_keeps_intact(client, db, monkeypatch, api_modu
     assert body["stats_user"]["done_users_count"] == 70
     assert body["stats_user"]["objective_problem_count"] == 10
     assert "total_count" not in body["stats_user"]
+
+
+# ------------------------------------------------------------------
+# P-043：全班可批改批量判定端点 + 进程内 TTL 缓存
+# ------------------------------------------------------------------
+
+def _type5_activities(api_module):
+    """teach_log fixture 全量（2 场 type=5 + 1 场 type=14 课件），
+    再补两场覆盖 exam_id 口径：courseware_id 优先 / 缺失回退活动 id。"""
+    acts = [
+        api_module.Activity.model_validate(a)
+        for a in load_fixture("teach_log.json")["data"]["activities"]
+    ]
+    acts.append(api_module.Activity.model_validate(
+        {"type": 5, "id": 920010, "courseware_id": 925010, "title": "口径测试-courseware优先"}
+    ))
+    acts.append(api_module.Activity.model_validate(
+        {"type": 5, "id": 920011, "courseware_id": None, "title": "口径测试-回退活动id"}
+    ))
+    return acts
+
+
+def _patch_batch_mocks(monkeypatch, api_module, acts=None):
+    """teach_log 返回混合活动；subj_problem_list 按 exam_id 路由：
+    920001/925010 有 1 题、920011 空列表、920003 雨课堂 500（AppError）。
+    返回调用计数 {teach, subj}。"""
+    acts = acts if acts is not None else _type5_activities(api_module)
+    problems = [
+        api_module.SubjectProblem.model_validate(p)
+        for p in load_fixture("subj_problem_list.json")["data"]["problem_list"]
+    ]
+    calls = {"teach": 0, "subj": 0}
+    seen_exam_ids: list[int] = []
+
+    def _teach(c, cid):
+        calls["teach"] += 1
+        return acts
+
+    def _subj(c, cid, eid):
+        calls["subj"] += 1
+        seen_exam_ids.append(eid)
+        if eid in (920001, 925010):
+            return problems
+        if eid == 920011:
+            return []
+        raise AppError("yuketang_request_failed", "雨课堂接口返回 500", status_code=502)
+
+    monkeypatch.setattr(api_module, "teach_log", _teach)
+    monkeypatch.setattr(api_module, "subj_problem_list", _subj)
+    calls["seen_exam_ids"] = seen_exam_ids
+    return calls
+
+
+def test_classroom_exams_gradable_batch_mixed(client, db, monkeypatch, api_module):
+    """批量端点：多场混合（有题/500/空列表）一次返回；teach_log 调 1 次、
+    subj 按场调 4 次；type=14 课件不判；exam_id 口径 courseware 优先/缺失回退。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_batch_mocks(monkeypatch, api_module)
+
+    r = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["results"] == [
+        {"exam_id": 920001, "gradable": True, "subjective_count": 1},
+        {"exam_id": 920003, "gradable": False, "subjective_count": 0},
+        {"exam_id": 925010, "gradable": True, "subjective_count": 1},
+        {"exam_id": 920011, "gradable": False, "subjective_count": 0},
+    ]
+    assert calls["teach"] == 1
+    assert calls["subj"] == 4  # 逐场串行判定，不并发
+    assert calls["seen_exam_ids"] == [920001, 920003, 925010, 920011]
+
+
+def test_classroom_exams_gradable_single_failure_does_not_break(client, db, monkeypatch, api_module):
+    """单场 subj_problem_list 抛 AppError 不炸整体：该场 false/0，其余照常返回。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    acts = [
+        api_module.Activity.model_validate(
+            {"type": 5, "id": 920020, "courseware_id": 920020, "title": "正常场"}
+        ),
+        api_module.Activity.model_validate(
+            {"type": 5, "id": 920021, "courseware_id": 920021, "title": "500 场"}
+        ),
+    ]
+    problems = [
+        api_module.SubjectProblem.model_validate(p)
+        for p in load_fixture("subj_problem_list.json")["data"]["problem_list"]
+    ]
+
+    def _subj(c, cid, eid):
+        if eid == 920020:
+            return problems
+        raise AppError("yuketang_request_failed", "雨课堂接口返回 500", status_code=502)
+
+    monkeypatch.setattr(
+        api_module, "teach_log",
+        lambda c, cid: acts,
+    )
+    monkeypatch.setattr(api_module, "subj_problem_list", _subj)
+
+    r = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r.status_code == 200
+    assert r.json()["results"] == [
+        {"exam_id": 920020, "gradable": True, "subjective_count": 1},
+        {"exam_id": 920021, "gradable": False, "subjective_count": 0},
+    ]
+
+
+def test_classroom_exams_gradable_cache_hit_skips_yuketang(client, db, monkeypatch, api_module):
+    """TTL 内第二次请求命中进程内缓存：雨课堂 mock 零调用，结果原样返回。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_batch_mocks(monkeypatch, api_module)
+
+    r1 = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r1.status_code == 200
+    first = r1.json()["results"]
+    assert (calls["teach"], calls["subj"]) == (1, 4)
+
+    r2 = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r2.status_code == 200
+    assert r2.json()["results"] == first
+    # 命中缓存：teach_log / subj_problem_list 计数均不增长
+    assert (calls["teach"], calls["subj"]) == (1, 4)
+
+
+def test_classroom_exams_gradable_force_skips_cache(client, db, monkeypatch, api_module):
+    """force=1：跳过缓存强制重判，teach_log/subj 再次打雨课堂并覆盖缓存。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_batch_mocks(monkeypatch, api_module)
+
+    r1 = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r1.status_code == 200
+    assert (calls["teach"], calls["subj"]) == (1, 4)
+
+    r2 = client.get("/api/yuketang/classes/910001/exams/gradable", params={"force": 1})
+    assert r2.status_code == 200
+    assert r2.json()["results"] == r1.json()["results"]
+    # 强刷：每个雨课堂接口再多打一遍
+    assert (calls["teach"], calls["subj"]) == (2, 8)
+
+    # 强刷结果已回写缓存：随后普通请求继续命中
+    r3 = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r3.status_code == 200
+    assert (calls["teach"], calls["subj"]) == (2, 8)
+
+
+def test_classroom_exams_gradable_expired_ttl_refetches(client, db, monkeypatch, api_module):
+    """TTL 过期（常量置负模拟）：普通请求也重新打雨课堂。"""
+    from app.routers import yuketang as ykt_router
+
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_batch_mocks(monkeypatch, api_module)
+
+    r1 = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r1.status_code == 200
+    assert (calls["teach"], calls["subj"]) == (1, 4)
+
+    monkeypatch.setattr(ykt_router, "_GRADABLE_TTL_SECONDS", -1)
+    r2 = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r2.status_code == 200
+    assert (calls["teach"], calls["subj"]) == (2, 8)
+
+
+def test_classroom_exams_gradable_no_papers_empty_results(client, db, monkeypatch, api_module):
+    """teach_log 无 type=5 活动（只有课件）→ results=[]，subj_problem_list 零调用。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    only_courseware = [
+        api_module.Activity.model_validate(a)
+        for a in load_fixture("teach_log.json")["data"]["activities"]
+        if a["type"] != 5
+    ]
+    calls = _patch_batch_mocks(monkeypatch, api_module, acts=only_courseware)
+
+    r = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r.status_code == 200
+    assert r.json() == {"ok": True, "results": []}
+    assert calls["teach"] == 1
+    assert calls["subj"] == 0
+
+    # 空结果同样入缓存：第二次请求不打雨课堂
+    client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert (calls["teach"], calls["subj"]) == (1, 0)
+
+
+def test_classroom_exams_gradable_requires_connection(client):
+    """无会话行调批量端点 → 400 yuketang_not_connected（且不产生缓存假命中）。"""
+    r = client.get("/api/yuketang/classes/910001/exams/gradable")
+    assert r.status_code == 400
+    assert r.json()["code"] == "yuketang_not_connected"

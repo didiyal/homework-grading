@@ -11,10 +11,16 @@
  *   挂载后现查 GET classes 兜底一次（仅一次，失败静默落班级名兜底）；
  * - 会话失效/尚未连接给「重新扫码连接」：清凭证 → 重新发起扫码 → 回连接页展示
  *   二维码（AC-V020-02 自救路径，连接 UI 单源在 /yuketang）；
- * - P-040 可批改判定：列表加载完成后逐场调 gradable 轻端点，判定完成前批改
- *   按钮灰色禁用；gradable=false → 灰色禁用「暂不支持」（失败静默保持禁用）。
+ * - P-040/P-043 可批改判定：走全班批量端点一次返回，按钮状态整体渲染（不再逐场
+ *   串行蹦出）；判定完成前批改按钮灰色禁用，gradable=false → 灰色禁用「暂不支持」。
+ *   首帧先读 sessionStorage 缓存（ykt:gradable:v1:{classroomId}），命中即终态、
+ *   零等待；无论是否命中，挂载后都发一次批量请求做 SWR 后台静默刷新，结果整体
+ *   setState 并写回缓存；批量请求失败为装饰性数据失败——有缓存保留缓存，无缓存
+ *   保持禁用态，不弹全屏错误；「刷新」按钮重拉列表并 force=1 强制重判。
+ *   损坏 JSON/隐私模式 try/catch 降级纯网络。map key 与 openExam 同口径：
+ *   courseware_id ?? id（与后端返回 exam_id 口径一致）。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Alert, Button, Empty, Skeleton, Space, theme } from 'antd'
 import {
   ArrowLeftOutlined,
@@ -23,17 +29,73 @@ import {
   UserOutlined,
 } from '@ant-design/icons'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { getYuketangClasses, getYuketangExamGradable, getYuketangExams } from '../../api/yuketang'
+import { getYuketangClasses, getYuketangExams, getYuketangExamsGradable } from '../../api/yuketang'
 import { errText } from '../../shared/errorMessage'
 import { YKT_CLASS_BANNER_GRADIENT } from '../../theme'
 import { ExamKindPill, StatNumber } from './entryPieces'
 import { fmtDateTime, needsReconnectOrConnect, parseRouteId } from './utils'
 import { useReconnectToHome } from './useReconnectToHome'
-import type { YuketangClassroom, YuketangExam } from '../../api/types'
+import type { YuketangClassroom, YuketangExam, YuketangGradableItem } from '../../api/types'
 
 /** 首页点班级时经 route state 携带的班级信息（缺失或 id 不符则现查兜底） */
 interface ClassroomRouteState {
   classroom?: YuketangClassroom
+}
+
+/** sessionStorage 可批改缓存记录形状（改结构需 bump key 版本号；fetchedAt 记录用） */
+interface CachedGradable {
+  fetchedAt: number
+  results: YuketangGradableItem[]
+}
+
+function gradableCacheKey(classroomId: number): string {
+  return `ykt:gradable:v1:${classroomId}`
+}
+
+/** 读缓存：任何异常（隐私模式配额/JSON 损坏/形状不对）一律视为未命中，降级纯网络。 */
+function readGradableCache(classroomId: number): CachedGradable | null {
+  try {
+    const raw = window.sessionStorage.getItem(gradableCacheKey(classroomId))
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object') {
+      const rec = parsed as Partial<CachedGradable>
+      if (Array.isArray(rec.results)) {
+        const results = rec.results.filter(
+          (item): item is YuketangGradableItem =>
+            !!item &&
+            typeof item === 'object' &&
+            typeof (item as YuketangGradableItem).exam_id === 'number' &&
+            typeof (item as YuketangGradableItem).gradable === 'boolean',
+        )
+        return {
+          fetchedAt: typeof rec.fetchedAt === 'number' ? rec.fetchedAt : 0,
+          results,
+        }
+      }
+    }
+  } catch {
+    // sessionStorage 不可用或内容损坏：当缓存不存在处理
+  }
+  return null
+}
+
+/** 写缓存：隐私模式 setItem 抛错时静默忽略，页面功能不受影响。 */
+function writeGradableCache(classroomId: number, record: CachedGradable): void {
+  try {
+    window.sessionStorage.setItem(gradableCacheKey(classroomId), JSON.stringify(record))
+  } catch {
+    // 缓存不可用就纯网络模式，不打断渲染
+  }
+}
+
+/** 批量结果 → exam_id → gradable 查找表（一次构造，渲染期零计算）。 */
+function toGradableMap(results: YuketangGradableItem[]): Record<number, boolean> {
+  const map: Record<number, boolean> = {}
+  for (const item of results) {
+    map[item.exam_id] = item.gradable
+  }
+  return map
 }
 
 /** 班级头部横幅信息：课程名 + 班级名 + 人数/学期（courseName 仅现查可得） */
@@ -69,51 +131,79 @@ export default function ExamListPage() {
   const [examsLoading, setExamsLoading] = useState(false)
   const [examsError, setExamsError] = useState<string | null>(null)
   const [examsReconnect, setExamsReconnect] = useState(false)
-  // P-040 可批改判定：exam.id → gradable（缺项 = 判定中，按钮先禁用）
-  const [gradableMap, setGradableMap] = useState<Record<number, boolean>>({})
+  // P-043 可批改判定：key = courseware_id ?? id（与 openExam/后端 exam_id 同口径）。
+  // 首帧先吃 sessionStorage：命中缓存时所有按钮立即终态，不出现逐场蹦；未命中为 {}，
+  // 按钮保持禁用直到批量 SWR 响应整体写入。
+  const [gradableMap, setGradableMap] = useState<Record<number, boolean>>(() => {
+    if (classroomId === null) return {}
+    const cached = readGradableCache(classroomId)
+    return cached ? toGradableMap(cached.results) : {}
+  })
 
-  const loadExams = useCallback(() => {
-    if (classroomId === null) return
-    setExamsLoading(true)
-    setExamsError(null)
-    setExamsReconnect(false)
-    setGradableMap({}) // 刷新后旧判定作废，重走轻端点
-    getYuketangExams(classroomId)
-      .then((data) => setExams(data))
-      .catch((err) => {
-        setExams(null)
-        setExamsError(errText(err, '考试列表加载失败'))
-        setExamsReconnect(needsReconnectOrConnect(err))
-      })
-      .finally(() => setExamsLoading(false))
-  }, [classroomId])
+  // 在途批量请求序号：换班级/卸载/新请求时旧响应一律作废，防止乱序覆盖
+  const gradableSeqRef = useRef(0)
+
+  /**
+   * 拉全班可批改判定（批量端点，整体一次 setState）。force=true 带 ?force=1
+   * 跳后端 TTL 缓存（「刷新」按钮用）。装饰性数据：失败保留现有 map/缓存，
+   * 无缓存时按钮保持禁用态，不弹全屏错。
+   */
+  const refreshGradable = useCallback(
+    async (force: boolean) => {
+      if (classroomId === null) return
+      const seq = ++gradableSeqRef.current
+      try {
+        const results = await getYuketangExamsGradable(classroomId, force)
+        if (seq !== gradableSeqRef.current) return
+        setGradableMap(toGradableMap(results))
+        writeGradableCache(classroomId, { fetchedAt: Date.now(), results })
+      } catch {
+        // 静默：有缓存/已显示的判定保留，无缓存保持禁用态
+      }
+    },
+    [classroomId],
+  )
+
+  const loadExams = useCallback(
+    (forceGradable = false) => {
+      if (classroomId === null) return
+      setExamsLoading(true)
+      setExamsError(null)
+      setExamsReconnect(false)
+      // 「刷新」：重拉列表的同时 force=1 强制重判（与列表并行，互不依赖）；
+      // 重判结果回来前现有按钮状态保留，不清空（避免终态闪回禁用）。
+      if (forceGradable) {
+        void refreshGradable(true)
+      }
+      getYuketangExams(classroomId)
+        .then((data) => setExams(data))
+        .catch((err) => {
+          setExams(null)
+          setExamsError(errText(err, '考试列表加载失败'))
+          setExamsReconnect(needsReconnectOrConnect(err))
+        })
+        .finally(() => setExamsLoading(false))
+    },
+    [classroomId, refreshGradable],
+  )
 
   useEffect(() => {
-    loadExams()
+    loadExams(false)
   }, [loadExams])
 
-  // P-040：列表加载完成后逐场判定「可批改」（串行——后端 client 自带 0.3s 间隔，
-  // 前端不并发轰接口）。判定是装饰性增强：单场失败静默，保持禁用态即可。
+  // P-043 SWR：挂载即发一次批量判定（不依赖考试列表——后端自行 teach_log 取全班）。
+  // 命中缓存时首帧已终态，这里只做后台静默刷新；推宏任务发起避免 effect 内同步
+  // setState 级联（ExamPaperPage P-042 同口径）。
   useEffect(() => {
-    if (exams === null || exams.length === 0 || classroomId === null) return
-    let alive = true
-    const run = async () => {
-      for (const exam of exams) {
-        const examId = exam.courseware_id ?? exam.id
-        try {
-          const res = await getYuketangExamGradable(examId, classroomId)
-          if (!alive) return
-          setGradableMap((prev) => ({ ...prev, [exam.id]: res.gradable }))
-        } catch {
-          // 失败静默：该场考试留在禁用态
-        }
-      }
-    }
-    void run()
+    if (classroomId === null) return
+    const timer = window.setTimeout(() => {
+      void refreshGradable(false)
+    }, 0)
     return () => {
-      alive = false
+      window.clearTimeout(timer)
+      gradableSeqRef.current += 1
     }
-  }, [exams, classroomId])
+  }, [classroomId, refreshGradable])
 
   // 班级横幅信息兜底现查（courseName 仅现查可得；route state 命中时也现查补课程名）。
   // 注意不能用「只跑一次」ref：StrictMode 双执行下第一次的结果会被 cleanup
@@ -243,7 +333,7 @@ export default function ExamListPage() {
 
       {/* —— 考试条目卡列表（班级教学日志形态） —— */}
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
-        <Button icon={<ReloadOutlined />} onClick={loadExams}>
+        <Button icon={<ReloadOutlined />} onClick={() => loadExams(true)}>
           刷新
         </Button>
       </div>
@@ -256,7 +346,7 @@ export default function ExamListPage() {
           message={examsError}
           action={
             <Space>
-              <Button size="small" onClick={loadExams}>
+              <Button size="small" onClick={() => loadExams(false)}>
                 重试
               </Button>
               {examsReconnect ? (
@@ -277,7 +367,10 @@ export default function ExamListPage() {
       ) : exams.length === 0 ? (
         <Empty description="该班级暂无试卷类活动（课件类不显示）" />
       ) : (
-        exams.map((exam) => (
+        exams.map((exam) => {
+          // 判定 key 与 openExam、后端返回 exam_id 同口径：courseware_id 优先，缺失回退活动 id
+          const gradableKey = exam.courseware_id ?? exam.id
+          return (
           <div
             key={exam.id}
             onClick={() => openExam(exam)}
@@ -345,16 +438,17 @@ export default function ExamListPage() {
             </div>
             <Button
               type="primary"
-              disabled={gradableMap[exam.id] !== true}
+              disabled={gradableMap[gradableKey] !== true}
               onClick={(e) => {
                 e.stopPropagation()
                 openExam(exam)
               }}
             >
-              {gradableMap[exam.id] === false ? '暂不支持' : '批改'}
+              {gradableMap[gradableKey] === false ? '暂不支持' : '批改'}
             </Button>
           </div>
-        ))
+          )
+        })
       )}
     </div>
   )
