@@ -37,22 +37,46 @@ export async function getYuketangClasses(): Promise<YuketangCourse[]> {
   return data.courses
 }
 
-/** GET /api/yuketang/classes/{classroom_id}/exams：班级下试卷清单（teach_log type=5 过滤） */
+/** GET /api/yuketang/classes/{classroom_id}/exams：班级下试卷清单（teach_log type=5 过滤）。
+ * 成功后顺带写入 sessionStorage（标题装饰性兜底用：详情/试卷页直入时可瞬时显示考试名）。 */
 export async function getYuketangExams(classroomId: number): Promise<YuketangExam[]> {
   const data = await get<{ ok: true; classroom_id: number; exams: YuketangExam[] }>(
     `/api/yuketang/classes/${classroomId}/exams`,
   )
+  try {
+    sessionStorage.setItem(
+      `ykt:exams:v1:${classroomId}`,
+      JSON.stringify({ fetchedAt: Date.now(), exams: data.exams }),
+    )
+  } catch {
+    /* 隐私模式/配额：缓存不可用不影响主流程 */
+  }
   return data.exams
 }
 
-/** GET /api/yuketang/exams/{exam_id}?classroom_id=：考试详情聚合（只读 GET） */
+/** 同步读取班级考试清单的会话缓存（无缓存/损坏/隐私模式 → null）。 */
+export function readCachedYuketangExams(classroomId: number): YuketangExam[] | null {
+  try {
+    const raw = sessionStorage.getItem(`ykt:exams:v1:${classroomId}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { exams?: unknown }
+    return Array.isArray(parsed.exams) ? (parsed.exams as YuketangExam[]) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * GET /api/yuketang/exams/{exam_id}?classroom_id=：考试详情聚合（只读 GET，P-044）。
+ * 后端进程内 60s 短 TTL 缓存；force=true 追加 &force=1 跳缓存强刷（手动「刷新」按钮）。
+ */
 export function getYuketangExamDetail(
   examId: number,
   classroomId: number,
+  force = false,
 ): Promise<YuketangExamDetail> {
-  return get<YuketangExamDetail>(
-    `/api/yuketang/exams/${examId}?classroom_id=${encodeURIComponent(String(classroomId))}`,
-  )
+  const query = `classroom_id=${encodeURIComponent(String(classroomId))}${force ? '&force=1' : ''}`
+  return get<YuketangExamDetail>(`/api/yuketang/exams/${examId}?${query}`)
 }
 
 /**

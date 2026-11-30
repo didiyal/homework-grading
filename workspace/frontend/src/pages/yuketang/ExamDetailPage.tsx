@@ -14,8 +14,17 @@
  *   学号 · 提交时间 · 得分（-1 未批）· 状态（交卷判定用 submit_time 是否为空）。
  * 数据源：detail 聚合端点（P-040 起带 user_list）+ stats_user 宽松字段防御读取。
  * 详情为严格只读：点「一键导入」之前系统对长江雨课堂零数据改动（AC-V020-04）。
+ *
+ * P-044 缓存（模式同 P-042/P-043）：重聚合端点实测 5-7 秒，整份 detail JSON 存
+ * sessionStorage（key=ykt:detail:v1:{classroomId}:{examId}）。进入页面命中缓存→
+ * 仪表盘/学生表/题目提示全部立即渲染、零全屏骨架，挂载后仍后台发一次普通请求
+ * SWR：回来整体替换并写回；失败时保留缓存内容 + 右上角 message.warning 轻提示。
+ * 未命中才走全屏骨架；冷启动失败走全屏错误 + 重试 + 重连自救。标题区「刷新」
+ * 按钮带 force=1 强拉（按钮自身 loading，不清已显示内容）。路由 state 带的 exam
+ * 仅用于标题/时间兜底，detail 数据一律以后端聚合为准。sessionStorage 损坏或
+ * 隐私模式 try/catch 降级纯网络；序号 ref 防换考试/卸载时旧响应乱序覆盖。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import {
   Alert,
@@ -34,10 +43,10 @@ import {
   Tooltip,
   Typography,
 } from 'antd'
-import { ArrowLeftOutlined, SearchOutlined } from '@ant-design/icons'
+import { ArrowLeftOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import type { ColumnsType } from 'antd/es/table'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { getYuketangExamDetail, getYuketangExams } from '../../api/yuketang'
+import { getYuketangExamDetail, getYuketangExams, readCachedYuketangExams } from '../../api/yuketang'
 import { errText } from '../../shared/errorMessage'
 import { fmtDateTime, needsReconnectOrConnect, parseRouteId } from './utils'
 import { useReconnectToHome } from './useReconnectToHome'
@@ -175,11 +184,61 @@ interface ExamRouteState {
   exam?: YuketangExam
 }
 
+/** sessionStorage 详情缓存记录形状（改结构需 bump key 版本号；fetchedAt 记录用） */
+interface CachedDetail {
+  detail: YuketangExamDetail
+  fetchedAt: number
+}
+
+function detailCacheKey(classroomId: number, examId: number): string {
+  return `ykt:detail:v1:${classroomId}:${examId}`
+}
+
+/** 读缓存：任何异常（隐私模式配额/JSON 损坏/形状不对）一律视为未命中，降级纯网络。 */
+function readDetailCache(key: string): CachedDetail | null {
+  try {
+    const raw = window.sessionStorage.getItem(key)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object') {
+      const rec = parsed as Partial<CachedDetail>
+      const d = rec.detail as Partial<YuketangExamDetail> | undefined
+      // 宽松形状校验：关键字段在就用（stats 是宽松透传 Record，不细校）
+      if (
+        d &&
+        typeof d === 'object' &&
+        typeof d.exam_id === 'number' &&
+        typeof d.classroom_id === 'number' &&
+        Array.isArray(d.problems) &&
+        Array.isArray(d.user_list)
+      ) {
+        return {
+          detail: d as YuketangExamDetail,
+          fetchedAt: typeof rec.fetchedAt === 'number' ? rec.fetchedAt : 0,
+        }
+      }
+    }
+  } catch {
+    // sessionStorage 不可用或内容损坏：当缓存不存在处理
+  }
+  return null
+}
+
+/** 写缓存：隐私模式 setItem 抛错时静默忽略，页面功能不受影响。 */
+function writeDetailCache(key: string, record: CachedDetail): void {
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(record))
+  } catch {
+    // 缓存不可用就纯网络模式，不打断渲染
+  }
+}
+
 export default function ExamDetailPage() {
   const { classroom_id: classroomIdParam, exam_id: examIdParam } = useParams()
   const navigate = useNavigate()
   const location = useLocation()
   const app = AntdApp.useApp()
+  const { message } = app
   const { token } = theme.useToken()
   const { reconnecting, reconnectToHome } = useReconnectToHome()
 
@@ -191,33 +250,91 @@ export default function ExamDetailPage() {
     stateExam && stateExam.courseware_id === examId ? stateExam : null,
   )
 
-  const [detail, setDetail] = useState<YuketangExamDetail | null>(null)
-  const [detailLoading, setDetailLoading] = useState(false)
+  // 首帧就尝试用缓存做初始值：命中时仪表盘/学生表/题目提示全部立即渲染，零骨架
+  const [initialDetail] = useState<YuketangExamDetail | null>(() => {
+    if (classroomId === null || examId === null) return null
+    return readDetailCache(detailCacheKey(classroomId, examId))?.detail ?? null
+  })
+  const [detail, setDetail] = useState<YuketangExamDetail | null>(initialDetail)
+  // 仅无缓存冷启动时首屏才挂全屏骨架
+  const [detailLoading, setDetailLoading] = useState(
+    classroomId !== null && examId !== null && initialDetail === null,
+  )
   const [detailError, setDetailError] = useState<string | null>(null)
   const [detailReconnect, setDetailReconnect] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
 
-  const loadDetail = useCallback(() => {
-    if (classroomId === null || examId === null) return
-    setDetailLoading(true)
-    setDetailError(null)
-    setDetailReconnect(false)
-    setDetail(null)
-    getYuketangExamDetail(examId, classroomId)
-      .then((data) => setDetail(data))
-      .catch((err) => {
-        setDetailError(errText(err, '考试详情加载失败'))
-        setDetailReconnect(needsReconnectOrConnect(err))
-      })
-      .finally(() => setDetailLoading(false))
-  }, [classroomId, examId])
+  // 在途请求序号：换考试/卸载/新发请求时旧响应一律作废，防止乱序覆盖
+  const detailSeqRef = useRef(0)
 
+  /**
+   * 拉取详情聚合。silent=true（缓存命中后的 SWR / 有内容时点「刷新」）：
+   * 只转按钮 loading，失败保留当前内容 + 右上角轻提示；
+   * silent=false（无缓存冷启动/全屏错误态重试）：全屏骨架 + 全屏错误兜底。
+   * force=true 带 ?force=1 跳后端 60s 缓存（手动「刷新」按钮）。
+   */
+  const refreshDetail = useCallback(
+    async (options: { force: boolean; silent: boolean }) => {
+      if (classroomId === null || examId === null) return
+      const seq = ++detailSeqRef.current
+      if (options.silent) {
+        setRefreshing(true)
+      } else {
+        setDetailLoading(true)
+        setDetailError(null)
+        setDetailReconnect(false)
+        setDetail(null)
+      }
+      try {
+        const data = await getYuketangExamDetail(examId, classroomId, options.force)
+        if (seq !== detailSeqRef.current) return
+        setDetail(data)
+        writeDetailCache(detailCacheKey(classroomId, examId), {
+          detail: data,
+          fetchedAt: Date.now(),
+        })
+      } catch (err) {
+        if (seq !== detailSeqRef.current) return
+        if (options.silent) {
+          // SWR/强刷失败：缓存/已显示内容继续挂着，只做轻提示，不弹全屏错误盖内容
+          message.warning(`刷新失败：${errText(err, '考试详情加载失败')}，已保留当前内容`)
+        } else {
+          setDetail(null)
+          setDetailError(errText(err, '考试详情加载失败'))
+          setDetailReconnect(needsReconnectOrConnect(err))
+        }
+      } finally {
+        if (seq === detailSeqRef.current) {
+          setDetailLoading(false)
+          setRefreshing(false)
+        }
+      }
+    },
+    [classroomId, examId, message],
+  )
+
+  // RoutedPage 按 pathname 整体重挂载：命中缓存时初始 state 已是缓存内容（零骨架），
+  // 这里只负责后台 SWR（普通请求，不带 force）；未命中时初始 state 已挂骨架走冷启动。
+  // refresh 在首个 await 前会同步置 loading——推到宏任务发起，避免 effect 内
+  // 同步 setState 级联渲染（P-042/P-043 同口径）。
   useEffect(() => {
-    loadDetail()
-  }, [loadDetail])
+    if (classroomId === null || examId === null) return
+    const silent = initialDetail !== null
+    const timer = window.setTimeout(() => {
+      void refreshDetail({ force: false, silent })
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      detailSeqRef.current += 1
+    }
+  }, [classroomId, examId, initialDetail, refreshDetail])
 
-  // 考试行兜底现查（装饰性基本信息；失败静默保持 null，头部显示兜底标题不打断详情主体）
+  // 考试行兜底（装饰性基本信息）：先吃考试清单的会话缓存瞬时显示标题，再网络兜底
   useEffect(() => {
     if (exam !== null || classroomId === null || examId === null) return
+    const cached = readCachedYuketangExams(classroomId)
+    const cachedHit = cached?.find((item) => item.courseware_id === examId) ?? null
+    if (cachedHit) setExam(cachedHit)
     let alive = true
     getYuketangExams(classroomId)
       .then((exams) => {
@@ -225,7 +342,7 @@ export default function ExamDetailPage() {
         setExam(exams.find((item) => item.courseware_id === examId) ?? null)
       })
       .catch(() => {
-        /* 考试行拿不到就保持 null：时间区间不渲染 */
+        /* 考试行拿不到就保持缓存/ null：时间区间不渲染 */
       })
     return () => {
       alive = false
@@ -254,6 +371,12 @@ export default function ExamDetailPage() {
         }
       },
     })
+  }
+
+  /** 手动「刷新」：force=1 跳后端缓存强拉；已有内容走静默态（不清内容、按钮
+   * 自身 loading），无内容（冷启动错误态）等同重试走全屏态 */
+  const onManualRefresh = () => {
+    void refreshDetail({ force: true, silent: detail !== null })
   }
 
   const handleViewPaper = () => {
@@ -443,7 +566,10 @@ export default function ExamDetailPage() {
       message={detailError}
       action={
         <Space>
-          <Button size="small" onClick={loadDetail}>
+          <Button
+            size="small"
+            onClick={() => void refreshDetail({ force: false, silent: false })}
+          >
             重试
           </Button>
           {detailReconnect ? (
@@ -694,13 +820,23 @@ export default function ExamDetailPage() {
             </div>
           ) : null}
         </div>
-        <Button
-          type="primary"
-          disabled={detail !== null && detail.problems.length === 0}
-          onClick={handleGrade}
-        >
-          一键导入
-        </Button>
+        <Space>
+          <Button
+            icon={<ReloadOutlined />}
+            loading={refreshing}
+            disabled={detailLoading}
+            onClick={onManualRefresh}
+          >
+            刷新
+          </Button>
+          <Button
+            type="primary"
+            disabled={detail !== null && detail.problems.length === 0}
+            onClick={handleGrade}
+          >
+            一键导入
+          </Button>
+        </Space>
       </div>
 
       {/* —— 无主观题警示（透出后端 problems_note，解释按钮禁用原因） —— */}

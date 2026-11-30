@@ -10,7 +10,8 @@
 - GET /classes、/classes/{id}/exams（type=5 过滤 + 字段投影）、
   /classes/{id}/exams/gradable（P-043 全班批量判定：混合结果/单场失败降级/
   TTL 缓存命中/force=1 强刷/无试卷空 results）、
-  /exams/{id}（详情聚合 + stats 失败降级）、
+  /exams/{id}（详情聚合 + stats 失败降级；P-044 60s TTL 缓存命中零调用/
+  force=1 强刷/TTL 过期重取/降级形态入缓存）、
   /exams/{id}/gradable（P-040 可批改判定：有主观题/空/AppError 三分支）、
   /exams/{id}/paper（P-042 试卷预览轻端点：有题只发 1 个雨课堂请求/无主观题降级/422）、
   /exams/{id} user_list（P-040：第一主观题名单 + 无主观题/失败降级双分支）；
@@ -34,13 +35,16 @@ from tests.unit.ykt_common import (
 
 @pytest.fixture(autouse=True)
 def _clean_state():
-    from app.routers.yuketang import _reset_gradable_cache
+    # 复位全部 yuketang 进程内缓存（P-043 gradable / P-044 detail），防串测
+    from app.routers.yuketang import _reset_detail_cache, _reset_gradable_cache
 
     auth._reset_state()
     _reset_gradable_cache()
+    _reset_detail_cache()
     yield
     auth._reset_state()
     _reset_gradable_cache()
+    _reset_detail_cache()
 
 
 @pytest.fixture()
@@ -448,6 +452,11 @@ def test_exam_detail_user_list_degrades(client, db, monkeypatch, api_module):
     assert body["user_list"] == []
     assert body["user_list_note"] == "无主观题，无学生名单"
 
+    # P-044：分支①的降级结果已入详情缓存，测分支②前先清缓存（同测内换 mock 重取）
+    from app.routers.yuketang import _reset_detail_cache
+
+    _reset_detail_cache()
+
     # 分支②：有主观题但 subj_user_list 失败 → 空表 + note 透出
     _mock_problems(monkeypatch, api_module)
 
@@ -813,3 +822,182 @@ def test_classroom_exams_gradable_requires_connection(client):
     r = client.get("/api/yuketang/classes/910001/exams/gradable")
     assert r.status_code == 400
     assert r.json()["code"] == "yuketang_not_connected"
+
+
+# ------------------------------------------------------------------
+# P-044：详情聚合进程内短 TTL 缓存（key=(classroom_id, exam_id)，60s，force=1）
+# ------------------------------------------------------------------
+
+def _patch_detail_mocks(monkeypatch, api_module):
+    """详情聚合五个雨课堂子源全部打桩为正常形态（有主观题 + stats_user 全班
+    分页 + 提交名单），返回各子源调用计数。缓存命中时五个计数均不应增长。"""
+    problems = [
+        api_module.SubjectProblem.model_validate(p)
+        for p in load_fixture("subj_problem_list.json")["data"]["problem_list"]
+    ]
+    users = [
+        api_module.SubjectUser.model_validate(u)
+        for u in load_fixture("subj_user_list_page1.json")["data"]["user_exercise_list"]
+    ]
+    paged = load_fixture("stats_user_paged.json")["data"]
+    rows = [api_module.StatsUserRow.model_validate(r) for r in paged["user_list"]]
+    basic = load_fixture("stats_basic.json")["data"]
+    calls = {"subj": 0, "basic": 0, "stats_user": 0, "full": 0, "user_list": 0}
+
+    def _subj(c, cid, eid):
+        calls["subj"] += 1
+        return problems
+
+    def _basic(c, cid, eid):
+        calls["basic"] += 1
+        return basic
+
+    def _stats_user(c, cid, eid):
+        calls["stats_user"] += 1
+        return paged
+
+    def _full(c, cid, eid):
+        calls["full"] += 1
+        return rows, dict(paged)
+
+    def _user_list(c, cid, eid, pid, page_size=100):
+        calls["user_list"] += 1
+        return users
+
+    monkeypatch.setattr(api_module, "subj_problem_list", _subj)
+    monkeypatch.setattr(api_module, "stats_basic", _basic)
+    monkeypatch.setattr(api_module, "stats_user", _stats_user)
+    monkeypatch.setattr(api_module, "stats_user_full", _full)
+    monkeypatch.setattr(api_module, "subj_user_list", _user_list)
+    return calls
+
+
+def _detail_call_tuple(calls):
+    """按聚合实际调用顺序排列的五子源计数。"""
+    return tuple(calls[k] for k in ("subj", "basic", "stats_user", "full", "user_list"))
+
+
+def test_exam_detail_cache_hit_skips_yuketang(client, db, monkeypatch, api_module):
+    """TTL 内第二次请求命中进程内缓存：五个雨课堂 mock 零调用，响应原样返回。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_detail_mocks(monkeypatch, api_module)
+
+    r1 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r1.status_code == 200
+    first = r1.json()
+    assert _detail_call_tuple(calls) == (1, 1, 1, 1, 1)
+
+    r2 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r2.status_code == 200
+    assert r2.json() == first
+    # 命中缓存：subj_problem_list/stats_basic/stats_user/stats_user_full/subj_user_list
+    # 计数均不增长
+    assert _detail_call_tuple(calls) == (1, 1, 1, 1, 1)
+
+
+def test_exam_detail_cache_keyed_by_classroom_and_exam(client, db, monkeypatch, api_module):
+    """缓存 key=(classroom_id, exam_id)：换 exam_id 不串缓存，各聚合一次，
+    再回头请求第一场仍命中第一场缓存。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_detail_mocks(monkeypatch, api_module)
+
+    client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert _detail_call_tuple(calls) == (1, 1, 1, 1, 1)
+    client.get("/api/yuketang/exams/920003", params={"classroom_id": 910001})
+    assert _detail_call_tuple(calls) == (2, 2, 2, 2, 2)
+    # 回到第一场：命中缓存，不再聚合
+    client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert _detail_call_tuple(calls) == (2, 2, 2, 2, 2)
+
+
+def test_exam_detail_force_skips_cache(client, db, monkeypatch, api_module):
+    """force=1：跳过缓存强制重聚合，五子源再打一遍并覆盖缓存；随后普通请求
+    命中强刷结果（计数不再增长）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_detail_mocks(monkeypatch, api_module)
+
+    r1 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r1.status_code == 200
+    assert _detail_call_tuple(calls) == (1, 1, 1, 1, 1)
+
+    r2 = client.get(
+        "/api/yuketang/exams/920001",
+        params={"classroom_id": 910001, "force": 1},
+    )
+    assert r2.status_code == 200
+    assert r2.json() == r1.json()
+    assert _detail_call_tuple(calls) == (2, 2, 2, 2, 2)
+
+    r3 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r3.status_code == 200
+    assert _detail_call_tuple(calls) == (2, 2, 2, 2, 2)
+
+
+def test_exam_detail_expired_ttl_refetches(client, db, monkeypatch, api_module):
+    """TTL 过期（常量置负模拟）：普通请求也重新打雨课堂。"""
+    from app.routers import yuketang as ykt_router
+
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = _patch_detail_mocks(monkeypatch, api_module)
+
+    r1 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r1.status_code == 200
+    assert _detail_call_tuple(calls) == (1, 1, 1, 1, 1)
+
+    monkeypatch.setattr(ykt_router, "_DETAIL_TTL_SECONDS", -1)
+    r2 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r2.status_code == 200
+    assert _detail_call_tuple(calls) == (2, 2, 2, 2, 2)
+
+
+def test_exam_detail_cache_stores_degraded_payload(client, db, monkeypatch, api_module):
+    """降级形态（subj_problem_list 失败 problems=[] + stats_user error）同样入
+    缓存：第二次命中零雨课堂调用、降级响应原样返回（雨课堂侧故障不会秒级恢复）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    calls = {"subj": 0, "basic": 0, "stats_user": 0}
+
+    def _subj_boom(c, cid, eid):
+        calls["subj"] += 1
+        raise AppError("yuketang_request_failed", "雨课堂接口返回 500", status_code=502)
+
+    def _stats_user_boom(c, cid, eid):
+        calls["stats_user"] += 1
+        raise AppError("yuketang_session_expired", "登录态失效", status_code=401)
+
+    def _basic(c, cid, eid):
+        calls["basic"] += 1
+        return {}
+
+    monkeypatch.setattr(api_module, "subj_problem_list", _subj_boom)
+    monkeypatch.setattr(api_module, "stats_basic", _basic)
+
+    def _forbidden_full(*args, **kwargs):
+        raise AssertionError("stats_user 已降级 error，不应再调 stats_user_full")
+
+    def _forbidden_users(*args, **kwargs):
+        raise AssertionError("problems 为空时不应调 subj_user_list")
+
+    monkeypatch.setattr(api_module, "stats_user", _stats_user_boom)
+    monkeypatch.setattr(api_module, "stats_user_full", _forbidden_full)
+    monkeypatch.setattr(api_module, "subj_user_list", _forbidden_users)
+
+    r1 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r1.status_code == 200
+    first = r1.json()
+    assert first["problems"] == []
+    assert "yuketang_request_failed" in first["problems_note"]
+    assert first["stats_user"] == {"error": "yuketang_session_expired", "message": "登录态失效"}
+    assert first["user_list"] == []
+    assert first["user_list_note"] == "无主观题，无学生名单"
+    assert (calls["subj"], calls["basic"], calls["stats_user"]) == (1, 1, 1)
+
+    # 第二次：命中缓存，降级形态原样返回，三个被调子源计数不增长
+    r2 = client.get("/api/yuketang/exams/920001", params={"classroom_id": 910001})
+    assert r2.status_code == 200
+    assert r2.json() == first
+    assert (calls["subj"], calls["basic"], calls["stats_user"]) == (1, 1, 1)

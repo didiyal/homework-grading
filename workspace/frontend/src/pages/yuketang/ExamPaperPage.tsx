@@ -19,7 +19,7 @@ import type { CSSProperties } from 'react'
 import { Alert, App as AntdApp, Button, Empty, Skeleton, Space, theme, Typography } from 'antd'
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { getYuketangExamPaper, getYuketangExams } from '../../api/yuketang'
+import { getYuketangExamPaper, getYuketangExams, readCachedYuketangExams } from '../../api/yuketang'
 import type { YuketangProblem } from '../../api/types'
 import { errText } from '../../shared/errorMessage'
 import { needsReconnectOrConnect, parseRouteId } from './utils'
@@ -227,10 +227,17 @@ export default function ExamPaperPage() {
     }
   }, [classroomId, examId, stateProblems, stateTitle, refresh])
 
-  // 标题只是装饰信息：本地无真实标题时才查考试列表补全，失败不影响试卷正文；
-  // 拿到后并入同一条缓存记录（题目先到/后到两种时序都兼容）。
+  // 标题只是装饰信息：先吃考试清单会话缓存瞬时显示，本地无真实标题时才查网络补全，
+  // 失败不影响试卷正文；拿到后并入同一条缓存记录（题目先到/后到两种时序都兼容）。
   useEffect(() => {
-    if (examTitle || classroomId === null || examId === null) return
+    if (classroomId === null || examId === null) return
+    if (!examTitle) {
+      const cachedTitle =
+        readCachedYuketangExams(classroomId)?.find((item) => item.courseware_id === examId)
+          ?.title ?? ''
+      if (cachedTitle) setExamTitle(cachedTitle)
+    }
+    if (examTitle) return
     let alive = true
     getYuketangExams(classroomId)
       .then((exams) => {

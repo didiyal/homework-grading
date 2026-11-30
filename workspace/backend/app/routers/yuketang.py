@@ -5,7 +5,8 @@
 - 数据两件套：GET /classes（课程班级树）、GET /classes/{classroom_id}/exams
   （teach_log 过滤 type=5 试卷）、GET /classes/{classroom_id}/exams/gradable
   （P-043 全班可批改批量判定 + 进程内 TTL 缓存）、GET /exams/{exam_id}（详情聚合，
-  只读 GET，P-040 起含 user_list 学生名单）、GET /exams/{exam_id}/gradable（单场
+  只读 GET，P-040 起含 user_list 学生名单，P-044 起进程内 60s 短 TTL 缓存 +
+  force=1 强刷）、GET /exams/{exam_id}/gradable（单场
   可批改判定，只调 subj_problem_list 1 个请求）、GET /exams/{exam_id}/paper
   （P-042 试卷预览轻端点，只调 subj_problem_list 1 个请求，无全班 stats 分页）；
 - 错误统一走 AppError（yuketang_session_expired 401 / yuketang_not_connected 400 /
@@ -44,6 +45,28 @@ def _reset_gradable_cache() -> None:
     """测试隔离用：清空进程内判定缓存。"""
     with _GRADABLE_CACHE_LOCK:
         _GRADABLE_CACHE.clear()
+
+
+# ======================================================================
+# P-044：考试详情聚合的进程内短 TTL 缓存（(classroom_id, exam_id) → payload）
+# ======================================================================
+# 详情聚合要打 subj_problem_list + stats_basic + stats_user 全班分页（8 页串行）
+# + subj_user_list，实测 5-7 秒；详情页每次进入都重算，体感是常驻骨架屏。
+# TTL 取 **60 秒**（比 P-043 判定缓存的 10 分钟短）：统计随学生交卷/批改变化，
+# 60 秒新鲜度对「来回切页面」足够、对数据时效性损伤可接受；雨课堂侧故障的降级
+# 结果（problems=[] / stats error）照缓存——侧端故障不会秒级恢复，60 秒内
+# 直接返回降级态反而更快给出页面。force=1 跳过缓存（前端手动「刷新」按钮）。
+# 仅单 worker 部署生效：uvicorn --workers 1 是项目硬约束（importer 进程内
+# 防双开同样依赖），多 worker 下各进程各持一份缓存、退化为偶发重聚合但不出错。
+_DETAIL_TTL_SECONDS = 60
+_DETAIL_CACHE: dict[tuple[int, int], dict] = {}
+_DETAIL_CACHE_LOCK = threading.Lock()
+
+
+def _reset_detail_cache() -> None:
+    """测试隔离用：清空进程内详情聚合缓存。"""
+    with _DETAIL_CACHE_LOCK:
+        _DETAIL_CACHE.clear()
 
 
 def _client(db: Session) -> YuketangClient:
@@ -171,9 +194,18 @@ def get_classroom_exams_gradable(
 def get_exam_detail(
     exam_id: int,
     classroom_id: int = Query(..., description="雨课堂 classroom_id（必填查询参数）"),
+    force: int = Query(0, description="1=跳过进程内缓存强制重聚合（前端「刷新」按钮用）"),
     db: Session = Depends(get_db),
 ) -> dict:
     """考试详情聚合（只读 GET）：subj_problem_list 题目列表 + stats 摘要。
+
+    P-044 进程内短 TTL 缓存（key=(classroom_id, exam_id)，TTL 60 秒）：命中
+    直接返回缓存的**普通 dict**（响应体本身即 model_dump 后的可 JSON 结构，
+    不缓存任何 pydantic 实例），不再打雨课堂；force=1 跳过缓存重聚合并覆盖。
+    60 秒取舍：统计随学生交卷/批改变化，新鲜度窗口压到分钟内；降级结果
+    （problems=[] / stats error 形态）同样入缓存——雨课堂侧故障不会秒级恢复，
+    短窗内复用降级态只让页面更快打开。**仅单 worker 部署生效**（--workers 1
+    是项目硬约束），多 worker 下退化为各进程各聚合一次，不出错。
 
     真数据实测（2026-11-25）：无主观题的考试（如课堂习题）雨课堂自己的
     subj_problem_list 会返回 500——**题目列表失败降级为空 + note 透出**，
@@ -193,6 +225,15 @@ def get_exam_detail(
     透传 count 为 ``total_count``（前端仪表盘分母）。客观题考试的摘要形态
     （done_users_count 等）原样保留不破坏。
     """
+    # P-044：TTL 内直接复用上次聚合结果（含降级形态），不构建 client、不打雨课堂
+    now = time.monotonic()
+    cache_key = (classroom_id, exam_id)
+    if force != 1:
+        with _DETAIL_CACHE_LOCK:
+            entry = _DETAIL_CACHE.get(cache_key)
+        if entry is not None and now - entry["fetched_at"] < _DETAIL_TTL_SECONDS:
+            return entry["payload"]
+
     subj_list: list[ykt_api.SubjectUser] = []
     user_list_note = ""
     stats_user_rows: list[ykt_api.StatsUserRow] = []
@@ -267,7 +308,7 @@ def get_exam_detail(
                 su["total_count"] = int(raw_count)
             else:
                 su["total_count"] = len(stats_user_rows)
-    return {
+    payload = {
         "ok": True,
         "exam_id": exam_id,
         "classroom_id": classroom_id,
@@ -277,6 +318,10 @@ def get_exam_detail(
         "user_list_note": user_list_note,
         **stats,
     }
+    # 入缓存的全是 model_dump 后的普通 dict/list，多次请求复用同一对象只读安全
+    with _DETAIL_CACHE_LOCK:
+        _DETAIL_CACHE[cache_key] = {"fetched_at": now, "payload": payload}
+    return payload
 
 
 @router.get("/exams/{exam_id}/gradable")
