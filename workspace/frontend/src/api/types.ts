@@ -353,6 +353,19 @@ export interface YuketangGradable {
   subjective_count: number
 }
 
+/**
+ * 试卷预览轻端点：GET /api/yuketang/exams/{exam_id}/paper?classroom_id=（P-042）。
+ * 后端只发 1 个雨课堂请求（subj_problem_list），不跑全班 stats 分页；
+ * 无主观题考试雨课堂 500 时降级为 200 + 空数组 + note（不抛错）。
+ */
+export interface YuketangExamPaper {
+  ok: true
+  exam_id: number
+  problems: YuketangProblem[]
+  /** 无主观题降级说明（正常响应缺省） */
+  note?: string
+}
+
 /** 导入发起响应：POST /api/yuketang/import（body {classroom_id, exam_id} → {batch_id}） */
 export interface YuketangImportStart {
   ok: true

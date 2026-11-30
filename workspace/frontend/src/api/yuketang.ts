@@ -8,6 +8,7 @@ import type {
   YuketangCourse,
   YuketangExam,
   YuketangExamDetail,
+  YuketangExamPaper,
   YuketangGradable,
   YuketangImportProgress,
   YuketangImportStart,
@@ -60,6 +61,19 @@ export function getYuketangExamGradable(
 ): Promise<YuketangGradable> {
   return get<YuketangGradable>(
     `/api/yuketang/exams/${examId}/gradable?classroom_id=${encodeURIComponent(String(classroomId))}`,
+  )
+}
+
+/**
+ * GET /api/yuketang/exams/{exam_id}/paper?classroom_id=：试卷预览轻端点（P-042）。
+ * 后端只调 subj_problem_list 1 个雨课堂请求，不跑详情聚合的全班 stats 分页。
+ */
+export function getYuketangExamPaper(
+  examId: number,
+  classroomId: number,
+): Promise<YuketangExamPaper> {
+  return get<YuketangExamPaper>(
+    `/api/yuketang/exams/${examId}/paper?classroom_id=${encodeURIComponent(String(classroomId))}`,
   )
 }
 

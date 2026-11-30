@@ -5,7 +5,8 @@
 - 数据两件套：GET /classes（课程班级树）、GET /classes/{classroom_id}/exams
   （teach_log 过滤 type=5 试卷）、GET /exams/{exam_id}（详情聚合，只读 GET，
   P-040 起含 user_list 学生名单）、GET /exams/{exam_id}/gradable（可批改判定，
-  只调 subj_problem_list 1 个请求）；
+  只调 subj_problem_list 1 个请求）、GET /exams/{exam_id}/paper（P-042 试卷预览
+  轻端点，只调 subj_problem_list 1 个请求，无全班 stats 分页）；
 - 错误统一走 AppError（yuketang_session_expired 401 / yuketang_not_connected 400 /
   yuketang_connecting 409 / yuketang_already_connected 409）。
 """
@@ -225,6 +226,38 @@ def get_exam_gradable(
         "ok": True,
         "gradable": len(problems) > 0,
         "subjective_count": len(problems),
+    }
+
+
+@router.get("/exams/{exam_id}/paper")
+def get_exam_paper(
+    exam_id: int,
+    classroom_id: int = Query(..., description="雨课堂 classroom_id（必填查询参数）"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """试卷预览轻端点（P-042）：只调 subj_problem_list 这 1 个雨课堂请求。
+
+    详情聚合 ``GET /exams/{exam_id}`` 为拿考题要连带翻 stats_user 全班分页
+    （8 页串行）+ subj_user_list，首屏 4-6 秒；试卷预览页只需要题目本身，
+    故单开此轻端点，**严禁**在此拉 stats / user_list / 任何分页数据。
+
+    无主观题考试（如课堂习题）雨课堂 subj_problem_list 返回 500（AppError）
+    → 与详情聚合同口径降级：200 + problems=[] + note 透出错误码，不抛 500。
+    """
+    with _client(db) as client:
+        try:
+            problems = ykt_api.subj_problem_list(client, classroom_id, exam_id)
+        except AppError as exc:
+            return {
+                "ok": True,
+                "exam_id": exam_id,
+                "problems": [],
+                "note": f"该考试可能无主观题（{exc.code}）",
+            }
+    return {
+        "ok": True,
+        "exam_id": exam_id,
+        "problems": [p.model_dump() for p in problems],
     }
 
 

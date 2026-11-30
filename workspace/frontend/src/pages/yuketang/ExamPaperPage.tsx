@@ -1,17 +1,25 @@
 /**
- * 雨课堂试卷预览页（P-041）：
- * - 从考试详情页带 problems/examTitle 进入时直接展示；直接 URL 进入时自行调
- *   getYuketangExamDetail 拉取 problems，并尝试从考试列表补考试标题；
- * - 每题一张白卡，展示题号、中文题型与原始考题 HTML；
- * - HTML 只放进 sandbox="" 的 iframe srcDoc：不执行脚本、不污染全站样式，图片仍可加载；
- *   额外 CSP 禁脚本/表单/网络媒体，仅放行图片、内联样式与字体。
+ * 雨课堂试卷预览页（P-041 建页 / P-042 提速+缓存）：
+ * - 数据走轻端点 getYuketangExamPaper（后端只调 1 个雨课堂请求 subj_problem_list，
+ *   不再触发详情聚合的全班 stats_user 分页串行）；
+ * - 读取优先级：路由 state.problems（详情页跳入）→ sessionStorage 缓存 → 网络。
+ *   命中缓存立即渲染（无全屏骨架）并后台静默 SWR 刷新：网络回来替换内容，
+ *   失败保留缓存 + 右上角 Message 轻提示；未命中才骨架屏 + 网络；
+ * - 缓存 key=ykt:paper:v1:{classroomId}:{examId}，记录 {problems, examTitle,
+ *   fetchedAt}，仅本会话有效（关标签页自动清，不设过期：考题是已发布静态数据）；
+ * - 标题区「刷新」按钮跳过缓存强制重拉；标题仍走 getYuketangExams 装饰性补全，
+ *   拿到后并入同一条缓存记录；
+ * - sessionStorage 异常（隐私模式/JSON 损坏）try/catch 降级纯网络，不白屏；
+ * - 每题一张白卡，展示题号、中文题型与原始考题 HTML；HTML 只放进 sandbox="" 的
+ *   iframe srcDoc：不执行脚本、不污染全站样式，图片仍可加载；额外 CSP 禁脚本/
+ *   表单/网络媒体，仅放行图片、内联样式与字体。
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { Alert, Button, Empty, Skeleton, Space, theme, Typography } from 'antd'
-import { ArrowLeftOutlined } from '@ant-design/icons'
+import { Alert, App as AntdApp, Button, Empty, Skeleton, Space, theme, Typography } from 'antd'
+import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
-import { getYuketangExamDetail, getYuketangExams } from '../../api/yuketang'
+import { getYuketangExamPaper, getYuketangExams } from '../../api/yuketang'
 import type { YuketangProblem } from '../../api/types'
 import { errText } from '../../shared/errorMessage'
 import { needsReconnectOrConnect, parseRouteId } from './utils'
@@ -20,6 +28,48 @@ import { useReconnectToHome } from './useReconnectToHome'
 interface ExamPaperRouteState {
   examTitle?: string | null
   problems?: YuketangProblem[]
+}
+
+/** sessionStorage 缓存记录形状（与任务卡 P-042 约定一致，改结构需 bump key 版本号） */
+interface CachedPaper {
+  problems: YuketangProblem[]
+  examTitle: string
+  fetchedAt: number
+}
+
+function paperCacheKey(classroomId: number, examId: number): string {
+  return `ykt:paper:v1:${classroomId}:${examId}`
+}
+
+/** 读缓存：任何异常（隐私模式配额/JSON 损坏/形状不对）一律视为未命中，降级纯网络。 */
+function readPaperCache(key: string): CachedPaper | null {
+  try {
+    const raw = window.sessionStorage.getItem(key)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object') {
+      const rec = parsed as Partial<CachedPaper>
+      if (Array.isArray(rec.problems) && typeof rec.examTitle === 'string') {
+        return {
+          problems: rec.problems as YuketangProblem[],
+          examTitle: rec.examTitle,
+          fetchedAt: typeof rec.fetchedAt === 'number' ? rec.fetchedAt : 0,
+        }
+      }
+    }
+  } catch {
+    // sessionStorage 不可用或内容损坏：当缓存不存在处理
+  }
+  return null
+}
+
+/** 写缓存：隐私模式 setItem 抛错时静默忽略，页面功能不受影响。 */
+function writePaperCache(key: string, record: CachedPaper): void {
+  try {
+    window.sessionStorage.setItem(key, JSON.stringify(record))
+  } catch {
+    // 缓存不可用就纯网络模式，不打断渲染
+  }
 }
 
 /** 雨课堂题型代码 → 中文；未识别的原值直接展示，完全缺失时显示「题目」。 */
@@ -62,40 +112,123 @@ export default function ExamPaperPage() {
   const examId = parseRouteId(examIdParam)
   const navigate = useNavigate()
   const location = useLocation()
+  const { message } = AntdApp.useApp()
   const { token } = theme.useToken()
   const { reconnecting, reconnectToHome } = useReconnectToHome()
 
   const routeState = location.state as ExamPaperRouteState | null
+  const stateTitle = typeof routeState?.examTitle === 'string' ? routeState.examTitle : null
   const stateProblems = Array.isArray(routeState?.problems) ? routeState.problems : null
-  const [problems, setProblems] = useState<YuketangProblem[] | null>(stateProblems)
-  const [loading, setLoading] = useState(stateProblems === null)
+
+  // 首帧就尝试用缓存做初始值：命中时零骨架闪现（路由 state 优先于缓存）。
+  const [initialRecord] = useState<CachedPaper | null>(() => {
+    if (classroomId === null || examId === null || stateProblems !== null) return null
+    return readPaperCache(paperCacheKey(classroomId, examId))
+  })
+  const [problems, setProblems] = useState<YuketangProblem[] | null>(
+    stateProblems ?? initialRecord?.problems ?? null,
+  )
+  const [examTitle, setExamTitle] = useState(stateTitle ?? initialRecord?.examTitle ?? '')
+  // 仅未命中任何本地数据（无 state / 无缓存）时首屏才挂全屏骨架
+  const [initialLoading, setInitialLoading] = useState(
+    stateProblems === null && initialRecord === null && classroomId !== null && examId !== null,
+  )
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [needReconnect, setNeedReconnect] = useState(false)
-  const [examTitle, setExamTitle] = useState(routeState?.examTitle ?? '')
+  const [paperNote, setPaperNote] = useState<string | null>(null)
 
-  const loadProblems = useCallback(() => {
-    if (classroomId === null || examId === null) return
-    setLoading(true)
-    setError(null)
-    setNeedReconnect(false)
-    getYuketangExamDetail(examId, classroomId)
-      .then((detail) => setProblems(detail.problems))
-      .catch((err) => {
-        setError(errText(err, '试卷内容加载失败'))
-        setNeedReconnect(needsReconnectOrConnect(err))
-      })
-      .finally(() => setLoading(false))
-  }, [classroomId, examId])
-
-  // 路由 state 有题目时省一次详情请求；直接 URL/刷新时没有 state，必须自行拉取。
+  // 最新标题镜像给网络回写缓存用（避免 refresh useCallback 随标题变化重建）
+  const titleRef = useRef(examTitle)
   useEffect(() => {
-    if (stateProblems !== null) return
-    // 加载函数会同步置 loading；推到宏任务避免 effect 内同步 setState 级联渲染。
-    const timer = window.setTimeout(loadProblems, 0)
-    return () => window.clearTimeout(timer)
-  }, [loadProblems, stateProblems])
+    titleRef.current = examTitle
+  }, [examTitle])
 
-  // 标题只是装饰信息：直连时尝试补全，失败不影响试卷正文。
+  // 在途请求序号：换考试/卸载/新发请求时旧响应一律作废，防止乱序覆盖
+  const requestSeqRef = useRef(0)
+
+  /**
+   * 拉取试卷。silent=true（缓存命中后的 SWR / 手动刷新且已有内容）：
+   * 只转按钮 loading，失败保留当前内容 + 右上角轻提示；
+   * silent=false（未命中冷启动/全屏错误态重试）：全屏骨架 + 全屏错误兜底。
+   */
+  const refresh = useCallback(
+    async (silent: boolean) => {
+      if (classroomId === null || examId === null) return
+      const seq = ++requestSeqRef.current
+      if (silent) {
+        setRefreshing(true)
+      } else {
+        setInitialLoading(true)
+        setError(null)
+        setNeedReconnect(false)
+        setPaperNote(null)
+      }
+      try {
+        const data = await getYuketangExamPaper(examId, classroomId)
+        if (seq !== requestSeqRef.current) return
+        setProblems(data.problems)
+        setPaperNote(data.note ?? null)
+        writePaperCache(paperCacheKey(classroomId, examId), {
+          problems: data.problems,
+          examTitle: titleRef.current,
+          fetchedAt: Date.now(),
+        })
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return
+        if (silent) {
+          // SWR 失败：缓存/已显示内容继续挂着，只做轻提示，不弹全屏错误盖内容
+          message.warning(`刷新失败：${errText(err, '试卷内容加载失败')}，已保留当前内容`)
+        } else {
+          setProblems(null)
+          setError(errText(err, '试卷内容加载失败'))
+          setNeedReconnect(needsReconnectOrConnect(err))
+        }
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setInitialLoading(false)
+          setRefreshing(false)
+        }
+      }
+    },
+    [classroomId, examId, message],
+  )
+
+  // 解析数据源（路由 state → 缓存 → 网络）；initialRecord 已保证缓存命中首帧无骨架。
+  useEffect(() => {
+    if (classroomId === null || examId === null) return
+    const key = paperCacheKey(classroomId, examId)
+
+    if (stateProblems) {
+      // 详情页带 problems 跳入：题目刚从详情聚合拿到，不再发请求；预热/覆盖缓存（含标题）
+      const existing = readPaperCache(key)
+      writePaperCache(key, {
+        problems: stateProblems,
+        examTitle: stateTitle ?? existing?.examTitle ?? '',
+        fetchedAt: Date.now(),
+      })
+      return () => {
+        requestSeqRef.current += 1
+      }
+    }
+
+    // RoutedPage 按 pathname 整体重挂载：命中缓存时初始 state 已是缓存内容（零骨架、
+    // 标题也已就位），这里只负责后台 SWR；未命中时初始 state 已挂骨架，走冷启动网络。
+    // refresh 在首个 await 前会同步置 loading——推到宏任务发起，避免 effect 内
+    // 同步 setState 级联渲染（本文件旧版 loadProblems 同口径）。
+    const cached = readPaperCache(key)
+    const silent = cached !== null
+    const timer = window.setTimeout(() => {
+      void refresh(silent)
+    }, 0)
+    return () => {
+      window.clearTimeout(timer)
+      requestSeqRef.current += 1
+    }
+  }, [classroomId, examId, stateProblems, stateTitle, refresh])
+
+  // 标题只是装饰信息：本地无真实标题时才查考试列表补全，失败不影响试卷正文；
+  // 拿到后并入同一条缓存记录（题目先到/后到两种时序都兼容）。
   useEffect(() => {
     if (examTitle || classroomId === null || examId === null) return
     let alive = true
@@ -103,13 +236,18 @@ export default function ExamPaperPage() {
       .then((exams) => {
         if (!alive) return
         const exam = exams.find((item) => item.courseware_id === examId)
-        setExamTitle(exam?.title ?? `考试${examId}`)
+        const title = exam?.title ?? ''
+        if (!title) return
+        setExamTitle(title)
+        const key = paperCacheKey(classroomId, examId)
+        const cached = readPaperCache(key)
+        if (cached) writePaperCache(key, { ...cached, examTitle: title })
       })
       .catch(() => undefined)
     return () => {
       alive = false
     }
-  }, [classroomId, examId, examTitle])
+  }, [examTitle, classroomId, examId])
 
   if (classroomId === null || examId === null) {
     return (
@@ -128,6 +266,10 @@ export default function ExamPaperPage() {
   const backToDetail = () => {
     navigate(`/yuketang/classroom/${classroomId}/exam/${examId}`)
   }
+  // 已有内容时手动刷新走静默态（保留内容）；无内容（错误态）等同重试走全屏态
+  const onManualRefresh = () => {
+    void refresh(problems !== null)
+  }
 
   return (
     <div style={{ padding: '24px 40px' }}>
@@ -145,21 +287,36 @@ export default function ExamPaperPage() {
         <Typography.Title level={4} style={{ margin: 0 }}>
           {examTitle || `考试${examId}`}
         </Typography.Title>
-        <Typography.Text type="secondary">试卷预览</Typography.Text>
+        <Space size={8} align="center">
+          <Typography.Text type="secondary">试卷预览</Typography.Text>
+          <Button
+            type="link"
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={refreshing}
+            disabled={initialLoading}
+            onClick={onManualRefresh}
+            style={{ padding: 0, height: 'auto', fontSize: 13 }}
+          >
+            刷新
+          </Button>
+        </Space>
       </div>
 
-      {loading ? (
+      {initialLoading ? (
         <div style={cardStyle}>
           <Skeleton active paragraph={{ rows: 8 }} />
         </div>
-      ) : error ? (
+      ) : error && problems === null ? (
         <Alert
           type="error"
           showIcon
           message={error}
           action={
             <Space>
-              <Button size="small" onClick={loadProblems}>重试</Button>
+              <Button size="small" onClick={() => void refresh(false)}>
+                重试
+              </Button>
               {needReconnect ? (
                 <Button size="small" type="primary" loading={reconnecting} onClick={reconnectToHome}>
                   重新扫码连接
@@ -211,7 +368,7 @@ export default function ExamPaperPage() {
         })
       ) : (
         <div style={cardStyle}>
-          <Empty description="该考试暂无主观题内容" />
+          <Empty description={paperNote || '该考试暂无主观题内容'} />
         </div>
       )}
     </div>

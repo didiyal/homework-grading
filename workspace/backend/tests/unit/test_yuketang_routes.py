@@ -10,6 +10,7 @@
 - GET /classes、/classes/{id}/exams（type=5 过滤 + 字段投影）、
   /exams/{id}（详情聚合 + stats 失败降级）、
   /exams/{id}/gradable（P-040 可批改判定：有主观题/空/AppError 三分支）、
+  /exams/{id}/paper（P-042 试卷预览轻端点：有题只发 1 个雨课堂请求/无主观题降级/422）、
   /exams/{id} user_list（P-040：第一主观题名单 + 无主观题/失败降级双分支）；
 - 无会话行调数据端点 → 400 yuketang_not_connected。
 """
@@ -297,6 +298,84 @@ def test_exam_gradable_requires_classroom_param(client, db, monkeypatch):
     patch_fixed_key(monkeypatch)
     make_session_row(db)
     r = client.get("/api/yuketang/exams/920001/gradable")
+    assert r.status_code == 422
+
+
+# ------------------------------------------------------------------
+# P-042：paper 试卷预览轻端点（只调 subj_problem_list 1 个雨课堂请求）
+# ------------------------------------------------------------------
+
+def _forbid_other_ykt_calls(monkeypatch, api_module) -> None:
+    """把 subj_problem_list 以外的雨课堂接口封装全部打桩成失败：
+
+    paper 轻端点一旦误调 stats/user_list/teach_log 等重接口，测试立刻炸。
+    """
+    def _boom(*args, **kwargs):
+        raise AssertionError("paper 轻端点只允许调 subj_problem_list，不得拉其他雨课堂接口")
+
+    for name in (
+        "courses_list", "teach_log", "subj_user_list", "correction",
+        "page_students", "stats_basic", "stats_user", "stats_user_full",
+    ):
+        monkeypatch.setattr(api_module, name, _boom)
+
+
+def test_exam_paper_returns_problems_with_single_ykt_call(client, db, monkeypatch, api_module):
+    """有题正常返回：problems 模型 dict 原样输出，且全程只调 subj_problem_list。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    fixture_rows = load_fixture("subj_problem_list.json")["data"]["problem_list"]
+    problems = [api_module.SubjectProblem.model_validate(p) for p in fixture_rows]
+
+    call_count = {"n": 0}
+
+    def _fake_problems(c, cid, eid):
+        call_count["n"] += 1
+        assert (cid, eid) == (910001, 920001)
+        return problems
+
+    monkeypatch.setattr(api_module, "subj_problem_list", _fake_problems)
+    _forbid_other_ykt_calls(monkeypatch, api_module)
+
+    r = client.get("/api/yuketang/exams/920001/paper", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    body = r.json()
+    assert call_count["n"] == 1  # 1 个雨课堂请求，无分页串行
+    assert body == {
+        "ok": True,
+        "exam_id": 920001,
+        "problems": [p.model_dump() for p in problems],
+    }
+    assert body["problems"][0]["content"]["ProblemID"] == 930001
+    assert "note" not in body
+
+
+def test_exam_paper_degrades_when_no_subjective(client, db, monkeypatch, api_module):
+    """无主观题考试雨课堂 500（AppError）→ 200 空 problems + note（不抛 500）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+
+    def _raise(c, cid, eid):
+        raise AppError("yuketang_request_failed", "雨课堂接口返回 500", status_code=502)
+
+    monkeypatch.setattr(api_module, "subj_problem_list", _raise)
+    _forbid_other_ykt_calls(monkeypatch, api_module)
+
+    r = client.get("/api/yuketang/exams/920001/paper", params={"classroom_id": 910001})
+    assert r.status_code == 200
+    assert r.json() == {
+        "ok": True,
+        "exam_id": 920001,
+        "problems": [],
+        "note": "该考试可能无主观题（yuketang_request_failed）",
+    }
+
+
+def test_exam_paper_requires_classroom_param(client, db, monkeypatch):
+    """classroom_id 缺失 → 422（FastAPI Query 校验，在构建客户端之前拦截）。"""
+    patch_fixed_key(monkeypatch)
+    make_session_row(db)
+    r = client.get("/api/yuketang/exams/920001/paper")
     assert r.status_code == 422
 
 
