@@ -69,13 +69,35 @@ batches.yuketang_exam_id（新列 Int 可空；唯一性约束 (classroom_id, ex
 - 凭证：Fernet 加密（key 走 settings/env，不入仓库）；日志统一脱敏 filter。
 - 上线前提（v0.2.0 发布收口时）：零鉴权 + CORS `*` 仅内网的约束对「持有老师雨课堂凭证」的系统**升级为硬约束**——上公网前必须引入最小鉴权（属发布收口决策，拆卡时定）。
 
-## 6. 已知限制（进 CHANGELOG 已知问题）
+## 6. 缓存层（P-042~044 补记，2026-11-30）
+
+用户反馈「试卷/详情/列表每次进入都要重新加载」，引入双层缓存，统一 SWR 模式（先显示缓存、后台静默刷新、force 强刷、损坏降级）：
+
+**后端进程内 TTL 缓存**（模块级 dict + threading.Lock，单 worker 语义——与 `uvicorn --workers 1` 硬约束一致，多 worker 退化为偶发重取不出错）：
+
+| 端点 | TTL | 实测冷/热耗时 | 备注 |
+|---|---|---|---|
+| `GET /exams/{id}/paper` | 无（轻端点本身只调 subj_problem_list） | 0.77s | 替代原 5.97s 重聚合 |
+| `GET /classes/{id}/exams/gradable` | 10 分钟 | 7s / 0.009s | 批量判定，单场失败降级不炸整体 |
+| `GET /exams/{id}` detail 聚合 | 60 秒 | 6.35s / 0.008s | 统计数据会随交卷变化故短 TTL |
+
+均支持 `force=1` 跳过缓存；缓存内容为 model_dump 后的普通 dict（不缓存 model 实例）；测试有 autouse fixture 每测复位防串测。
+
+**前端 sessionStorage SWR**（key 按 `ykt:<域>:v1:<定位键>` 命名）：
+- 读取优先级 = 路由 state → sessionStorage → 网络；命中缓存首帧零骨架直接渲染；
+- 挂载后无论是否命中都后台发一次普通请求，响应整体替换并写回，失败时保留缓存 + message 轻提示（不弹全屏错误）；
+- 手动「刷新」按钮带 force 跳缓存；JSON 损坏/隐私模式 getItem/setItem 抛错全部 try/catch 降级纯网络；
+- 防竞态用序号 ref（换考试/卸载时旧响应作废）。
+- 不设前端 TTL（会话级，关标签页自动清），新鲜度闸门由后端 TTL 承担。
+
+## 7. 已知限制（进 CHANGELOG 已知问题）
 
 - 多题试卷（课堂习题 10 题）导入 = 多 problem_id 循环，一期支持；**开放型作业**不支持（作业 tab 为空，接口形态不同）。
 - 雨课堂 cookie 有效期未实测——实现期扫码后记录，超期提示重扫。
 - 成绩回填雨课堂不做（写接口风控）。
+- **多图 vision 超时（批次 34 实测）**：Ark plan/v3 端点对单生 8 张以上内嵌图的 image_understand 调用 70~96s 后 `llm_bad_output`，4 名学生评分失败；单图/少图正常。修复方向：分批读图 + 单图失败降级，失败学生针对性重跑（D-34 记录）。
 
-## 7. 补记：D 方案验证探查（D-29 落实，2026-11-24）
+## 8. 补记：D 方案验证探查（D-29 落实，2026-11-24）
 
 > 探查方式：Playwright **独立匿名 context**（全新无痕，不读任何用户 profile/存储）打开官方登录页，
 > `page.evaluate(performance.getEntriesByType('resource'))` + request/response/websocket 事件监听，
