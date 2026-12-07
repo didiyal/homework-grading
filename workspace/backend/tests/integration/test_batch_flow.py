@@ -4,13 +4,10 @@
 TestClient 走 HTTP 全流程：上传三材料 → 建批次 → 解析入库 → 对账 → 建契约
 → confirm → start（403 前置断言）→ progress 轮询到 done → results 初步可见。
 
-LLM 全部走 respx 拦截（merge_contract 与 score 各挂动态 handler，真端点 0 调用，
-assert_all_mocked=True 确保任何漏网请求直接报错）。批改线程用与请求侧同库的
-sessionmaker 注入（SQLite 内存库 + StaticPool 共享）。
-
-坑对齐（test_llm.py 已验证）：
-- openai 锁 2.x → respx 拦 httpx 请求有效；
-- 结构化输出 tool 参数：list[str] 是 {"response": [...]} 包装；MergedContract/ScoreResult 直接是对象 JSON。
+LLM 全部走「mock Pi 接缝」：monkeypatch app.engine.llm.provider.call_pi，按 prompt
+特征分发假输出（merge/score；不真起子进程，意外 prompt 直接断言炸出——等价旧
+respx assert_all_mocked 门，真端点 0 调用）。批改线程用与请求侧同库的 sessionmaker
+注入（SQLite 内存库 + StaticPool 共享）。
 """
 from __future__ import annotations
 
@@ -19,17 +16,10 @@ import json
 import time
 import zipfile
 
-import httpx
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
-from app.engine.llm.scoring import ScoreResult
 from app.main import app
-from app.models import Base, Grade
-
-GLM_CHAT_URL = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+from app.models import Grade
 
 S_OK = "202301001"
 S_TINY = "202301003"
@@ -38,25 +28,6 @@ OK_TEXT = (
     "本实验基于液压传动平台搭建了调速回路，完成溢流阀参数整定并记录缸速数据，"
     "分析了压力损失来源，最后总结实验结论并提出改进方案。"
 )
-
-
-def _chat_response(tool_args: str) -> dict:
-    """GLM OpenAI 兼容响应（结构化输出 = final_result 工具调用）。"""
-    return {
-        "id": "chatcmpl-test", "object": "chat.completion", "created": 1, "model": "glm-4-flash",
-        "choices": [{
-            "index": 0,
-            "message": {
-                "role": "assistant", "content": None,
-                "tool_calls": [{
-                    "id": "call_test", "type": "function",
-                    "function": {"name": "final_result", "arguments": tool_args},
-                }],
-            },
-            "finish_reason": "tool_calls",
-        }],
-        "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
-    }
 
 
 def _docx_bytes(text: str) -> bytes:
@@ -95,14 +66,15 @@ def _roster_xlsx() -> io.BytesIO:
 def flow(client, monkeypatch):
     """在 client（隔离 data + get_db 覆盖）之上补齐批改全流程的测试基建。
 
-    - LLM settings 假件 + provider SessionLocal 指向请求侧同库（留痕可见、不碰 MySQL）；
-    - respx 全拦截 + 动态 handler：按 prompt 内容区分 merge/score 调用（真端点 0 调用）；
-    - 返回 (client, db_session, router)；
+    - LLM settings 假件（补 v0.3.0 Pi 接缝字段）+ provider SessionLocal 指向
+      请求侧同库（留痕可见、不碰 MySQL）；
+    - Pi 接缝桩：monkeypatch provider.call_pi，按 user prompt 特征分发 merge/score
+      假输出（「评分契约生成器」→ MergedContract JSON；「评分模型」→ ScoreResult
+      JSON，真 score_one 封顶逻辑照常执行）；返回 (client, db会话工厂, pi_calls,
+      线程会话工厂)；
     - batch 线程会话工厂 = 请求侧同库 sessionmaker（注入 start_batch 用）；
       TestClient 请求侧的 get_db 覆盖与线程工厂共享 StaticPool 同一内存库。
     """
-    import respx
-
     # 请求侧内存库（client 夹具已建库，这里取它同一个 sessionmaker）——从依赖覆盖里拿
     from app.db import get_db as _get_db
 
@@ -113,10 +85,11 @@ def flow(client, monkeypatch):
         return next(override())
 
     fake = type("S", (), {})()
-    fake.llm_provider = "glm"
-    fake.llm_base_url = "https://open.bigmodel.cn/api/paas/v4"
-    fake.llm_api_key = "placeholder-key"
-    fake.llm_model = "glm-4-flash"
+    fake.pi_bin = ""                    # v0.3.0 Pi 接缝字段（provider 只读 timeout 两个）
+    fake.pi_provider = "ark-coding"
+    fake.pi_model = "ark-code-latest"
+    fake.pi_timeout = 180.0
+    fake.pi_timeout_vision = 240.0
     fake.data_dir = None  # provider 不用
     fake.database_url = "sqlite://"
     monkeypatch.setattr("app.engine.llm.provider.get_settings", lambda: fake)
@@ -125,38 +98,32 @@ def flow(client, monkeypatch):
     # grading_runner.SessionLocal —— 必须 patch 到请求侧同库工厂，否则线程会连真远程 MySQL
     monkeypatch.setattr("app.services.grading_runner.SessionLocal", thread_session_factory)
 
-    router = respx.mock(assert_all_mocked=True)
-    router.start()
-    yield client, override, router, thread_session_factory
-    router.stop()
+    pi_calls: list[dict] = []
 
-
-def _mock_chat(router):
-    """GLM chat 端点单路由动态分发（respx 同 URL 路由按注册顺序先命中先赢，
-    merge/score 分开挂会互相抢——统一入口按 prompt 特征分发）：
-    - 「评分契约生成器」→ merge_contract 的 MergedContract 结构化输出；
-    - 其余（评分模型）→ ScoreResult 结构化输出（真 score_one 封顶逻辑照常执行）。
-    """
-
-    def handler(request):
-        body = json.loads(request.content.decode("utf-8"))
-        prompt = body["messages"][-1]["content"]
-        if "评分契约生成器" in prompt:
-            return httpx.Response(200, json=_chat_response(json.dumps({
+    def fake_call_pi(*, system_prompt, user_prompt, image_paths=None, timeout_seconds=None):
+        """Pi 桩动态分发（同旧 _mock_chat 口径，respx 同 URL 路由先命中先赢的坑不再有）：
+        - 「评分契约生成器」→ merge_contract 的 MergedContract JSON；
+        - 其余（评分模型）→ ScoreResult JSON（真 score_one 封顶逻辑照常执行）。
+        """
+        pi_calls.append({"system_prompt": system_prompt, "user_prompt": user_prompt})
+        if "评分契约生成器" in user_prompt:
+            return json.dumps({
                 "merged_policy": "总分构成：内容切题40/结构30/深度20/规范10；基础分60；异常封顶。",
                 "dimension_overrides": [
                     {"dimension": "图表规范", "change": "新增", "reason": "要求图表占20%"},
                 ],
-            }, ensure_ascii=False)))
-        assert "评分模型" in prompt  # score prompt 特征（scoring._PROMPT_TMPL）
-        return httpx.Response(200, json=_chat_response(json.dumps({
+            }, ensure_ascii=False), {"input": 100, "output": 20}
+        assert "评分模型" in user_prompt  # score prompt 特征（scoring._PROMPT_TMPL）
+        return json.dumps({
             "score": 85,
             "score_basis": "内容切题45/结构25/深度10/规范5",
             "comment": "报告完整，数据充分。",
             "base_only": False,
-        }, ensure_ascii=False)))
+        }, ensure_ascii=False), {"input": 100, "output": 20}
 
-    router.post(GLM_CHAT_URL).side_effect = handler
+    monkeypatch.setattr("app.engine.llm.provider.call_pi", fake_call_pi)
+
+    yield client, override, pi_calls, thread_session_factory
 
 
 def _upload_materials(client) -> int:
@@ -211,7 +178,7 @@ class TestBatchFlow:
     def test_full_flow_upload_to_results(self, flow):
         """场景 1（快乐路径）+ 场景 4（契约门）：上传→解析→对账→契约→confirm→
         start(403 前置)→start→progress 到 done→results 初步可见。"""
-        client, override, router, thread_factory = flow
+        client, override, pi_calls, thread_factory = flow
         from app.services.grading_runner import start_batch
 
         batch_id = _upload_materials(client)
@@ -231,8 +198,7 @@ class TestBatchFlow:
         assert {s["sid"] for s in rec["present"]} == {S_OK, S_TINY}
         assert rec["missing"] == []
 
-        # 契约 PUT（merge 走 respx）→ 未确认时 start 必须 403（场景 4 前置）
-        _mock_chat(router)
+        # 契约 PUT（merge 走 Pi 桩）→ 未确认时 start 必须 403（场景 4 前置）
         resp = client.put(f"/api/contracts/{batch_id}", json={
             "assignment_type": "报告类",
             "severity": "适中",
@@ -282,7 +248,7 @@ class TestBatchFlow:
 
     def test_progress_visible_before_start(self, flow):
         """未开批：progress 返回 pending + total 兜底为在库学生数（FR-11 轮询可先行接入）。"""
-        client, override, router, thread_factory = flow
+        client, override, pi_calls, thread_factory = flow
         batch_id = _upload_materials(client)
         client.post(f"/api/batches/{batch_id}/parse")
 
@@ -299,7 +265,7 @@ class TestBatchFlow:
         assert client.post("/api/batches/9999/parse").status_code == 404
 
     def test_parse_without_zip_400(self, flow):
-        client, override, router, thread_factory = flow
+        client, override, pi_calls, thread_factory = flow
         # 建批次但只传作业要求（缺提交包）
         resp = client.post(
             "/api/uploads/assignment",
@@ -315,17 +281,16 @@ class TestInterruptionSemantics:
     def test_restart_marks_running_interrupted(self, flow, monkeypatch):
         """场景 3（中断恢复）：start 后把库内 status 改回 running 模拟「重启前死亡运行态」
         → startup 恢复函数把它标 interrupted → start 可重新发起（FR-13）。"""
-        client, override, router, thread_factory = flow
+        client, override, pi_calls, thread_factory = flow
         from app.main import recover_running_batches
         from app.services.grading_runner import start_batch
 
-        _mock_chat(router)
         batch_id = _upload_materials(client)
         client.post(f"/api/batches/{batch_id}/parse")
         client.put(f"/api/contracts/{batch_id}", json={"severity": "适中", "base_score": 60})
         client.post(f"/api/contracts/{batch_id}/confirm")
 
-        # 正常 start 等它跑完（线程用真实现 + respx 假 LLM）
+        # 正常 start 等它跑完（线程用真实现 + Pi 桩假 LLM）
         resp = client.post(f"/api/batches/{batch_id}/start")
         assert resp.status_code == 200, resp.text
         _wait_progress(client, batch_id, "done")
@@ -348,7 +313,6 @@ class TestInterruptionSemantics:
         assert resp.json()["status"] == "interrupted"
 
         # interrupted 可重新发起（STARTABLE 放行；先重置确认门已 confirm 过，直接 start）
-        _mock_chat(router)
         resp = client.post(f"/api/batches/{batch_id}/start")
         assert resp.status_code == 200, resp.text
         progress = _wait_progress(client, batch_id, "done")

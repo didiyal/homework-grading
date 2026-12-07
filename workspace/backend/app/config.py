@@ -36,6 +36,15 @@ class Settings(BaseSettings):
     # 预算，会把结构化输出 JSON 截断 ⇒ 需在请求体 extra_body 里显式关闭；GLM/Ark 均认此参数）
     llm_disable_thinking: bool = False
 
+    # —— Pi Coding Agent 子进程（v0.3.0 加壳架构，D-35）——
+    # LLM 判断内核 = Pi 子进程（--mode json headless）；模型/端点走 ~/.pi/agent/models.json
+    # 自定义 provider（Ark plan/v3 openai-completions）。key 不在本仓，Pi 配置文件自持。
+    pi_bin: str = ""           # pi 可执行文件路径；空 = 用 PATH 上的 pi
+    pi_provider: str = "ark-coding"   # models.json 里的 provider 名
+    pi_model: str = "ark-code-latest"  # 模型 id；空 = 用 provider 默认
+    pi_timeout: float = 180.0  # 单次调用墙钟超时（看门狗；Pi 无内置超时）
+    pi_timeout_vision: float = 240.0  # 多模态读图放宽（多图分批每批 ≤4 张）
+
     # —— 雨课堂会话凭证加密（v0.2.0，Fernet key）——
     # cookie 明文不出库：扫码抓到的全量 cookie 以 Fernet 加密落库，key 只从环境读取。
     # 空 = 每次启动自动生成临时密钥（重启后旧密文解不开 → 需重新扫码连接）。

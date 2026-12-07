@@ -7,8 +7,8 @@
 - weight 超界（120）被 pydantic 拒（ValidationError）；
 - API 形状：PUT 后 GET 的 dimensions 与桩输出一致。
 
-手法复用 tests/unit/test_llm.py：respx 拦 chat/completions、_chat_response/_tool_args 造桩、
-api_client 夹具注入 LLM 假 settings（此处按需最小复制，不改既有测试）。
+手法复用 tests/unit/test_llm.py：monkeypatch provider.call_pi 桩、_pi_text 造桩、
+api_client 夹具注入 Pi 假 settings（此处按需最小复制，不改既有测试）。
 """
 from __future__ import annotations
 
@@ -22,22 +22,19 @@ from app.engine.llm.contract_merge import (
     merge_contract,
 )
 from tests.unit.test_llm import (
-    _chat_response,
     _make_roster_xlsx,
-    _mock_chat,
-    _tool_args,
+    _pi_text,
 )
 
 
 @pytest.fixture()
-def glm_mock(monkeypatch):
-    """respx 路由器 + SQLite 内存库 + LLM 假 settings（同 test_llm.glm_mock 最小复制）。
+def pi_mock(monkeypatch):
+    """Pi 桩 + SQLite 内存库 + Pi 假 settings（同 test_llm.pi_mock 最小复制）。
 
-    test_llm 的 glm_mock 是本模块私有夹具，跨模块不可见 → 在此复制（不改既有测试）。
+    test_llm 的 pi_mock 是本模块私有夹具，跨模块不可见 → 在此复制（不改既有测试）。
     """
     from types import SimpleNamespace
 
-    import respx
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
@@ -45,12 +42,9 @@ def glm_mock(monkeypatch):
     from app.models import Base
 
     fake = SimpleNamespace(
-        llm_provider="glm",
-        llm_base_url="https://open.bigmodel.cn/api/paas/v4",
-        llm_api_key="placeholder-key",
-        llm_model="glm-4-flash",
-        data_dir="./data",
-        database_url="sqlite://",
+        pi_bin="", pi_provider="ark-coding", pi_model="ark-code-latest",
+        pi_timeout=180.0, pi_timeout_vision=240.0,
+        data_dir="./data", database_url="sqlite://",
     )
     monkeypatch.setattr("app.engine.llm.provider.get_settings", lambda: fake)
 
@@ -62,10 +56,12 @@ def glm_mock(monkeypatch):
     Base.metadata.create_all(engine)
     monkeypatch.setattr("app.engine.llm.provider.SessionLocal", TestSession)
 
-    router = respx.mock(assert_all_mocked=True)
-    router.start()
-    yield router, TestSession
-    router.stop()
+    from tests.unit.test_llm import _PiStub
+
+    stub = _PiStub()
+    monkeypatch.setattr("app.engine.llm.provider.call_pi", stub)
+
+    yield stub, TestSession
     engine.dispose()
 
 # 【编程类作业评分契约·宽松】桩文本（含「总分=」前缀与百分号权重）
@@ -89,14 +85,14 @@ STUB_DIMENSIONS = [
 
 
 class TestMergedDimensions:
-    def test_llm_dimensions_kept(self, glm_mock):
+    def test_llm_dimensions_kept(self, pi_mock):
         """LLM 正常返回 4 维度 → 长度 4、权重和 100、criteria 保留（不触发兜底）。"""
-        router, _ = glm_mock
-        _mock_chat(router, _chat_response(tool_args=_tool_args({
+        stub, _ = pi_mock
+        stub.set_reply(_pi_text({
             "merged_policy": LENIENT_POLICY,
             "dimension_overrides": [],
             "dimensions": STUB_DIMENSIONS,
-        })))
+        }))
 
         merged = merge_contract(
             {"assignment_type": "编程类", "severity": "宽松", "base_score": 60,
@@ -109,13 +105,13 @@ class TestMergedDimensions:
         assert [d.name for d in merged.dimensions] == [d["name"] for d in STUB_DIMENSIONS]
         assert all(d.criteria for d in merged.dimensions)
 
-    def test_missing_dimensions_fallback_from_percent_policy(self, glm_mock):
+    def test_missing_dimensions_fallback_from_percent_policy(self, pi_mock):
         """LLM 不带 dimensions（旧录制/桩）→ 兜底解析「内容切题40%+代码质量35%+…」。"""
-        router, _ = glm_mock
-        _mock_chat(router, _chat_response(tool_args=_tool_args({
+        stub, _ = pi_mock
+        stub.set_reply(_pi_text({
             "merged_policy": LENIENT_POLICY,
             "dimension_overrides": [],
-        })))
+        }))
 
         merged = merge_contract(
             {"assignment_type": "编程类", "severity": "宽松", "base_score": 60},
@@ -128,13 +124,13 @@ class TestMergedDimensions:
         assert sum(d.weight for d in merged.dimensions) == 100
         assert all(d.criteria == "" for d in merged.dimensions)  # 兜底不编造要点
 
-    def test_missing_dimensions_fallback_from_plain_policy(self, glm_mock):
+    def test_missing_dimensions_fallback_from_plain_policy(self, pi_mock):
         """兜底对无百分号写法「内容40/结构30/深度20/规范10」同样有效。"""
-        router, _ = glm_mock
-        _mock_chat(router, _chat_response(tool_args=_tool_args({
+        stub, _ = pi_mock
+        stub.set_reply(_pi_text({
             "merged_policy": PLAIN_POLICY,
             "dimension_overrides": [],
-        })))
+        }))
 
         merged = merge_contract({"severity": "适中", "base_score": 60}, "")
         assert [(d.name, d.weight) for d in merged.dimensions] == [
@@ -165,10 +161,9 @@ class TestMergedDimensions:
 # ---------- API 形状：PUT → GET dimensions 一致 ----------
 @pytest.fixture()
 def api_client(client, monkeypatch):
-    """复用 test_llm 的 api_client 手法：注入 LLM 假 settings + respx 拦截。"""
+    """复用 test_llm 的 api_client 手法：注入 Pi 假 settings + call_pi 桩。"""
     from types import SimpleNamespace
 
-    import respx
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
@@ -176,12 +171,9 @@ def api_client(client, monkeypatch):
     from app.models import Base
 
     fake = SimpleNamespace(
-        llm_provider="glm",
-        llm_base_url="https://open.bigmodel.cn/api/paas/v4",
-        llm_api_key="placeholder-key",
-        llm_model="glm-4-flash",
-        data_dir="./data",
-        database_url="sqlite://",
+        pi_bin="", pi_provider="ark-coding", pi_model="ark-code-latest",
+        pi_timeout=180.0, pi_timeout_vision=240.0,
+        data_dir="./data", database_url="sqlite://",
     )
     monkeypatch.setattr("app.engine.llm.provider.get_settings", lambda: fake)
 
@@ -193,10 +185,12 @@ def api_client(client, monkeypatch):
     Base.metadata.create_all(engine)
     monkeypatch.setattr("app.engine.llm.provider.SessionLocal", TestSession)
 
-    router = respx.mock(assert_all_mocked=True)
-    router.start()
-    yield client, router, TestSession
-    router.stop()
+    from tests.unit.test_llm import _PiStub
+
+    stub = _PiStub()
+    monkeypatch.setattr("app.engine.llm.provider.call_pi", stub)
+
+    yield client, stub, TestSession
     engine.dispose()
 
 
@@ -228,14 +222,14 @@ def _create_batch_with_materials(client) -> int:
 class TestContractDimensionsApi:
     def test_put_get_dimensions_shape(self, api_client):
         """PUT 后 GET 的 dimensions 与桩输出完全一致（前端表格数据源）。"""
-        client, router, _ = api_client
+        client, stub, _ = api_client
         batch_id = _create_batch_with_materials(client)
 
-        _mock_chat(router, _chat_response(tool_args=_tool_args({
+        stub.set_reply(_pi_text({
             "merged_policy": LENIENT_POLICY,
             "dimension_overrides": [],
             "dimensions": STUB_DIMENSIONS,
-        })))
+        }))
 
         resp = client.put(f"/api/contracts/{batch_id}", json={
             "assignment_type": "编程类",
