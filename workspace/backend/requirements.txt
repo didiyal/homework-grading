@@ -11,23 +11,12 @@ openpyxl==3.1.5
 python-docx==1.1.2
 python-dotenv==1.0.1
 
-# —— LLM 底座（Step 4，architecture §6）——
-# pydantic-ai-slim[openai]：Agent 循环 + 结构化输出 + OpenAI 兼容端点接入 GLM。
-# 锁 1.0.18：2.x 要求 pydantic>=2.12（与本项目 pydantic==2.10.4 冲突）；1.0.18 兼容 pydantic>=2.10 / Py3.10。
-pydantic-ai-slim[openai]==1.0.18
-openai==2.14.0
-# openai 3.x 改用 httpx2 分叉包，respx 拦不到 → 锁 2.x（走 httpx）保证 L2 录制回放可用
-# httpx2：genai-prices（pydantic-ai 传递依赖）需要，仅价格计算用，不承载数据面请求
-httpx2==2.14.0
-httpcore2==2.14.0
-# pydantic-ai messages 模块 import opentelemetry._events；该私有模块 1.44+ 被移除 → 锁 1.43.0
-opentelemetry-api==1.43.0
-opentelemetry-sdk==1.43.0
-opentelemetry-semantic-conventions==0.64b0
-genai-prices==0.1.13
-logfire-api==5.6.0
-pydantic-graph==1.0.18
-griffe==2.3.0
+# —— LLM 底座（v0.3.0 D-35：LLM 判断内核 = Pi Coding Agent 子进程）——
+# Pi（@earendil-works/pi-coding-agent，npm 全局装，Node >=22.19）不在本 requirements——
+# 属系统级依赖，models.json 配置模型/端点（见 .env.example PI_* 与 decision-log D-35）。
+# Python 侧经 subprocess 调用（app/engine/llm/pi_client.py），无 Python SDK 依赖。
+# 以下 pydantic-ai 系依赖已随架构切换移除（D-33 时期引入，07c8d0c 起不再 import）；
+# respx 仍保留在测试段（test_yuketang_client.py 雨课堂失效检测合法使用）。
 
 # —— 雨课堂集成层（v0.2.0 Step 1+2，architecture §1）——
 # httpx：YuketangClient 同域 Cookie GET（从测试段挪入运行时——client.py 运行时依赖）
