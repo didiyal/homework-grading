@@ -188,11 +188,14 @@ def call_pi(
     cmd += ["--system-prompt", system_prompt]
     cmd += ["--"]
 
-    # 输入材料：图片用 @POSIX 路径挂载（@file 由 bash 工具链解析路径，实测可用；
-    # print/json 模式的 @file 支持 image。README：路径不得含空格引号）
+    # 输入材料：图片用 @POSIX 路径挂载（@file 由 bash 工具链解析路径，实测可用）。
+    # user prompt 经 stdin 传入（关键坑：Windows 命令行上限 32K，P-029 全文评分
+    # prompt（8000 字中文 ≈ 24KB）+ system prompt 超 → "命令行太长" exit=1——
+    # 批次 34 重跑 16 人失败的根因。Pi 文档：stdin 被管道重定向时自动 prepend
+    # 到首个 prompt，与 `--` 位置参数共存无冲突）。
     for p in image_paths or []:
         cmd.append("@" + _posix(p))
-    cmd.append(user_prompt)
+    cmd.append("--")
 
     last_err: Exception | None = None
     for attempt in range(max_retries + 1):
@@ -201,11 +204,14 @@ def call_pi(
         try:
             proc = subprocess.Popen(
                 cmd, cwd=os.getcwd() or ".",
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 env=_build_env(),
             )
             try:
-                stdout_raw, stderr_raw = proc.communicate(timeout=timeout_seconds)
+                stdout_raw, stderr_raw = proc.communicate(
+                    input=user_prompt.encode("utf-8"), timeout=timeout_seconds
+                )
             except subprocess.TimeoutExpired:
                 _kill_tree(proc)
                 last_err = AppError(
@@ -229,8 +235,32 @@ def call_pi(
                     (usage or {}).get("totalTokens"),
                 )
                 return final_text, usage
-            # 跑完但无权威文本：看 stderr 给出可诊断信息
-            stderr_head = (stderr_raw or b"").decode("utf-8", errors="ignore")[:300]
+            # 跑完但无权威文本：看 stderr 给出可诊断信息。
+            # Windows 下 Pi 子进程 stderr 是 GBK 编码（中文报错乱码截断根因），
+            # 双编码尝试；诊断日志落盘完整 stderr（异步排障用，不进异常串）。
+            stderr_text = ""
+            if stderr_raw:
+                for enc in ("utf-8", "gbk"):
+                    try:
+                        stderr_text = stderr_raw.decode(enc)
+                        break
+                    except UnicodeDecodeError:
+                        continue
+                if not stderr_text:
+                    stderr_text = stderr_raw.decode("utf-8", errors="ignore")
+            stderr_head = stderr_text[:300]
+            if stderr_text:
+                logger.error("Pi 完整 stderr: %s", stderr_text[:2000])
+                try:
+                    import tempfile as _tf
+
+                    dbg = _tf.gettempdir() / "pi_stderr_last.log" if False else os.path.join(
+                        os.environ.get("TEMP", "."), "pi_stderr_last.log"
+                    )
+                    with open(dbg, "a", encoding="utf-8") as fh:
+                        fh.write(f"--- {time.strftime('%H:%M:%S')} exit={proc.returncode} ---\n{stderr_text}\n")
+                except OSError:
+                    pass
             last_err = AppError(
                 "llm_unreachable",
                 f"Pi 无最终输出（exit={proc.returncode}）stderr={stderr_head}",
