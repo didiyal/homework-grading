@@ -110,26 +110,46 @@ _MD_OCR = None
 OCR_ENABLED = False
 OCR_MODEL = ''
 
+# ---------- v0.3.0：pdftotext 工具探测（markitdown 桩的 PDF 替代，D-35 加壳前置）----------
+# markitdown 未安装导致 PDF 正文恒空（批次 34 实测：马虎 2520 字/杨少杰 17846 字
+# 完整报告被误判「文档无文本(疑为纯图片/扫描件)」封顶 60）。改接 pdftotext 子进程
+# （Poppler，Windows 上 preinstalled-tools 自带；Linux 上 poppler-utils 常规可装）。
+_PDFTOTEXT_ABS = r'C:\Users\Administrator\.zcode\preinstalled-tools\production\bin\pdftotext.EXE'
+_PDFTOTEXT = shutil.which('pdftotext')
+if _PDFTOTEXT is None and os.path.isfile(_PDFTOTEXT_ABS):
+    _PDFTOTEXT = _PDFTOTEXT_ABS
+
 
 def parse_markdown(path, is_image=False) -> str:
-    """markitdown 转文本（Step 3 接口桩：未安装 markitdown，一律返回 ''）。
+    """非 docx 报告转文本（v0.3.0：PDF 走 pdftotext，其余仍桩返回 ''）。
 
-    调用方按 skill 口径为空文本标 parse_note（文档无文本 / 格式无法解析 / 图片未配 OCR）。
-    Step 4 接真后：pdf/doc/wps 走 markitdown 真转换、图片走 vision LLM，行为与 skill 一致。
+    历史：本函数原为 markitdown 桩（未安装 → PDF 正文恒空），批次 34 实测两名
+    学生（马虎/杨少杰）的完整 PDF 报告被误判「文档无文本」封顶 60。pdftotext
+    只提取文本层（扫描件/纯图 PDF 天然返回空，parse_note 语义不变）。
+    图片仍由 Step 4 image_understand（vision LLM）承接，此处不做 OCR。
     """
     if is_image:
-        return ''  # OCR 未配（image_understand 由 Step 4 的 GLM vision 承接）
-    try:
-        from markitdown import MarkItDown  # noqa: F401  仅 import 桩：未安装即走 except 返回 ''
-    except Exception:
+        return ''  # OCR 未配（image_understand 由 Step 4 的 vision LLM 承接）
+    ext = os.path.splitext(path)[1].lower()
+    if ext == '.pdf' and _PDFTOTEXT:
+        # Windows 版 pdftotext 的 stdout（`-`）模式实测静默返回空（批次 34 调试），
+        # 改走「输出到临时文件再读」的文件模式（命令行实测 5847B 正常）。
+        out_txt = os.path.splitext(path)[0] + '.pdftotext.txt'
+        ok, _ = _run_tool([_PDFTOTEXT, '-layout', path, out_txt])
+        try:
+            if ok and os.path.isfile(out_txt):
+                with open(out_txt, 'r', encoding='utf-8', errors='ignore') as fh:
+                    return fh.read()
+            if ok and os.path.isfile(out_txt):
+                with open(out_txt, 'r', encoding='gbk', errors='ignore') as fh:
+                    return fh.read()
+        finally:
+            try:
+                os.remove(out_txt)
+            except OSError:
+                pass
         return ''
-    try:
-        global _MD
-        if _MD is None:
-            _MD = MarkItDown()
-        return (_MD.convert(path).text_content or '')
-    except Exception:
-        return ''
+    return ''
 
 
 def _extract_docx_links(path) -> list[str]:
