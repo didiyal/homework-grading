@@ -2,6 +2,13 @@
 
 > 降序（最新在顶）。进行中版本标「（进行中，未发布）」。
 
+## v0.3.0 - （进行中，未发布）
+
+### 已完成交付
+
+- 2026-12-07 **架构** LLM 判断内核切换 Pi Coding Agent（D-35 加壳架构，用户拍板修订 D-33「不引入 Pi」）：call_llm 签名不变、实现下沉 pi_client.py——每生一次性 `pi --mode json --no-session --no-tools --offline` 子进程（纯判断器无执行面），禁令式 system prompt + JSON 填空骨架双通道锁 schema（TypeAdapter 兼容 list[str]），看门狗墙钟超时杀进程树，错误两码归一，LlmCall 留痕 token 取 Pi usage；vision 多图分批每批 ≤4 张逐批校验合并（多图超时根治）；测试模式 A（respx）迁移为 mock call_pi（383 passed 零删除）。**批次 34 三轮迭代实跑：70/70 零失败**（均分 97.3，上轮 16 名命令行太长失败学生全出分 93~100），缺交 10 口径不变。Windows 实测四坑固化注释（POSIX system-prompt 静默丢失/参数换行符破坏边界/温式约束被无视/**命令行 32K 上限**→user prompt 改走 stdin）。commits 3237b82/07c8d0c/83db1ef/c9e8421
+- 2026-12-07 **修复** PDF 文本解析接 pdftotext（3237b82）：markitdown 桩致 PDF 正文恒空，批次 34 两名学生（马虎 3038 字/杨少杰 24001 字含真实 GitHub 仓库）完整报告被误判「文档无文本」封顶 60 的根因修复；Windows 版 pdftotext stdout 模式返空改文件模式
+
 ## v0.2.0 - （进行中，未发布）
 
 ### 已完成交付
