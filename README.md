@@ -2,26 +2,27 @@
 
 > 《基于多模态大模型与智能Agent的课程作业批改学情分析系统设计与实现》——三峡大学 2023 级毕业设计
 >
-> v0.1.1（基于 v0.1.0 判定精化 + 降耦）
+> v0.3.0（雨课堂对接 + 全站雨课堂式 UI + Pi Agent 加壳架构）
 
-上传式批量批改最小闭环：老师上传作业要求 + 学生提交 zip + 花名册 → 配置评分契约（LLM 合并 + 二次确认）→ 后台批改（文档解析 / 判定分层 / 多模态读图 / LLM 打分）→ 结果查看与改分 → Excel 三 Sheet 导出 + 统计报表。
+批量作业批改系统：①手动上传（作业要求 + 提交 zip + 花名册）或②长江雨课堂对接（扫码连接 → 选班选考 → 一键导入三材料自动生成）；契约配置（LLM 合并 + 二次确认门）→ 批改（docx/pdf 解析、判定分层、vision 多图分批读图、Pi Agent 评分）→ papersummary 式详情/结果改分 → Excel 三 Sheet 导出 + 统计报表。
 
 ## 一、仓库结构
 
 ```text
 workspace/
-  backend/                 FastAPI + SQLAlchemy 2 + Pydantic AI
+  backend/                 FastAPI + SQLAlchemy 2 + Pi Coding Agent 子进程（LLM 判断内核）
     app/                   main.py  config.py  errors.py  db.py  repo.py  constants.py
       routers/             uploads / batches / roster / contracts / results / export
       services/            grading_runner / reconciliation / review / storage / file_response
-      engine/{tools,llm,planner}/   parse_zip / doc_status / repo_check / build_excel / stats_report
-                                    contract_merge / scoring / image_understand / provider
+      engine/{tools,llm,planner}/   parse_zip(docx/pdf/pdftotext) / doc_status / repo_check / build_excel / stats_report
+                                    contract_merge / scoring / image_understand / provider(Pi 子进程) / pi_client
+      integrations/yuketang/        雨课堂对接：扫码中转 auth / 双要素鉴权 client / 六端点 api / 导入管线 importer
       models/              Batch / Student / Submission / Grade / GradeRevision /
                            ScoringContract / Roster / RosterStudent / BatchStat / llm_calls
     alembic/               迁移脚本
-    tests/                 单元 + 集成（215 passed）
-  frontend/                React 18 + Vite + AntD 5.29.3 + pro-components 2.8.10
-    src/{api,hooks,shared,components,pages}/
+    tests/                 单元 + 集成（383 passed）
+  frontend/                React 18 + Vite + AntD 5.29.3（全站雨课堂式 UI：窄边栏/顶栏/渐变卡，主蓝 #0F55DF）
+    src/{api,hooks,shared,components,pages}/   封面分流 / 雨课堂四页 / papersummary 详情 / 试卷预览 / 三页 SWR 缓存
 docs/                      四层文档（ROADMAP / CHANGELOG / product / development）
 memory/                    多 Agent 协作记忆区
 ```
@@ -32,7 +33,8 @@ memory/                    多 Agent 协作记忆区
 |---|---|---|
 | Python | 3.11+ | 本机开发用 3.10+ 亦可；**容器镜像用 3.11** |
 | MySQL | **5.7** | 注意 5.7 不支持 CHECK 强制与函数默认值，迁移脚本已按此约束写 |
-| Node.js | 20+ | 仅前端构建需要（产物是静态文件） |
+| Node.js | **22.19+** | 前端构建 + **Pi Coding Agent 运行时**（npm 全局装 `@earendil-works/pi-coding-agent`） |
+| Pi Agent | 1.5+ | LLM 判断内核（headless `--mode json` 子进程；模型/端点在 `~/.pi/agent/models.json` 配 OpenAI 兼容 provider） |
 | LibreOffice | 任意 | `.doc` / `.wps` 转换（可选；缺失时该格式落「格式未解析」兜底） |
 | antiword | 任意 | `.doc` 纯文本快路（可选，同上） |
 
@@ -67,7 +69,7 @@ npm run build                   # 产物在 dist/
 
 ```bash
 cd workspace/backend
-.venv/Scripts/python.exe -m pytest -q      # 期望 215 passed
+.venv/Scripts/python.exe -m pytest -q      # 期望 383 passed
 ```
 
 ## 四、部署
@@ -132,16 +134,17 @@ mkdir -p static && cp -r ../frontend/dist/* static/ && systemctl restart grading
 
 - `DATABASE_URL`：MySQL 连接串（**容器内** host 用 `host.docker.internal`；**裸机**用 `127.0.0.1`）
 - `DATA_DIR`：文件落盘根（相对路径锚定 `backend/`）
-- `LLM_BASE_URL` / `LLM_API_KEY` / `LLM_MODEL`：OpenAI 兼容端点（当前接 Ark / GLM）
-- `LLM_DISABLE_THINKING=true`：**必须设**——Ark coding 类模型的思考 token 计入 `max_completion_tokens`，会把结构化 JSON 截断（决策 D-19a 实测 306s→8.5s）
+- `PI_BIN` / `PI_PROVIDER` / `PI_MODEL` / `PI_TIMEOUT`：Pi 子进程配置（provider/model 对应 `~/.pi/agent/models.json`，key 在该文件经环境变量插值，不入本仓）
+- `LLM_*` 系列为旧直连实现遗留键（v0.3.0 起不读取，保留待清理）
 
 ## 六、已知约束与安全须知
 
-- **零鉴权 + CORS `allow_origins=["*"]`**：当前版本无登录，**仅限内网试用**，不得公网裸奔；v0.2 加 token 门。
+- **零鉴权 + CORS `allow_origins=["*"]`**：当前版本无登录，**仅限内网试用**，不得公网裸奔；上云前必须加最小鉴权（持有雨课堂凭证后为硬约束）。
 - **`--workers 1` 不可改**（见 §3.1）。
 - **LLM 非确定性**：同一份作业重跑分数可能波动，属模型特性；锚点对照只核对数量级（异常分类/封顶人数），不逐分对齐。
-- **串行批改耗时**：76 份约 20 分钟（LLM 串行调用）；并发化在 v0.3。
-- **`.doc` 转换依赖**：antiword / LibreOffice 缺失时该格式落「格式未解析」并封顶基础分（不报错中断）。
+- **Pi 子进程批改耗时**：70 份约 55 分钟（每生 2 次 Pi 子进程调用，串行）；并发化与 RPC 长驻在后续版本。
+- **`.doc`/PDF 转换依赖**：antiword / LibreOffice / pdftotext 缺失时对应格式落兜底（不报错中断）。
+- **Pi 模型输出非严格确定**：temperature=0 + 关 retry/compaction 下仍有小幅波动；系统以代码侧 clamp/封顶兜底，分数以批次末次为准。
 - **评分契约二次确认门**：未确认契约时 `POST /start` 返回 403，属设计行为。
 
 ## 七、文档
@@ -149,10 +152,10 @@ mkdir -p static && cp -r ../frontend/dist/* static/ && systemctl restart grading
 | 层 | 入口 |
 |---|---|
 | 路线图 / 变更日志 | [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/CHANGELOG.md](docs/CHANGELOG.md) |
-| 产品契约 | [docs/product/current.md](docs/product/current.md)（v0.1.1 增量 + v0.1.0 三件套） |
+| 产品契约 | [docs/product/current.md](docs/product/current.md)（v0.2.0 增量 FR-V020-01~13 + v0.1.1 增量 + v0.1.0 三件套） |
 | 开发交付 | [docs/development/current.md](docs/development/current.md)（架构 / 任务拆解 / 测试策略 / 发布清单 / 降耦清单） |
 | 决策记录 | [docs/decision-log.md](docs/decision-log.md) |
 
 ## 八、版本
 
-当前 **v0.1.1**（v0.1.0 已打 tag 发布）。测试基线 **215 passed**。
+当前 **v0.3.0**（v0.1.0/v0.1.1 已打 tag 发布；v0.2.0 雨课堂对接、v0.3.0 Pi 架构切换代码完成待 tag）。测试基线 **383 passed**；真链路锚点：批次 34 实跑 70/70 零失败（均分 97.3），缺交 10 口径与雨课堂一致。
